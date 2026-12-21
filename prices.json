@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-21T22:14:57.331694+00:00",
+  "updated_at": "2026-12-21T22:25:53.105802+00:00",
   "indicative_only": true,
   "source_mode": "local_trimmed_mean",
   "anchor_source": "web_median_global_guarded",
@@ -15,15 +15,15 @@
     "fx_src": "er_api",
     "errors": []
   },
-  "spread_pct": 3.99,
+  "spread_pct": 3.93,
   "prices": {
-    "24": 6544.73,
-    "22": 5999.34,
-    "21": 5726.64,
-    "18": 4908.55,
-    "14": 3817.76,
-    "gold_pound_8g_21": 45813.12,
-    "ounce_24_gram_equiv": 203563.86
+    "24": 6540.47,
+    "22": 5995.43,
+    "21": 5722.91,
+    "18": 4905.35,
+    "14": 3815.27,
+    "gold_pound_8g_21": 45783.28,
+    "ounce_24_gram_equiv": 203431.36
   },
   "debug_quotes": [
     {
@@ -36,21 +36,21 @@
     {
       "source": "msagold",
       "url": "https://msagold.com/",
-      "karat_21": null,
-      "ok": false,
-      "error": "pw_err:Error:Page.evaluate: SyntaxError: Invalid or unexpected token\n    at eval (<anonymous>)\n    at UtilityScript.evaluate (<anonymous>:377:30)\n    at UtilityScript.<anonymous> (<anonymous>:1:47)"
-    },
-    {
-      "source": "gold_era",
-      "url": "https://gold-era.eg/gold-price/",
-      "karat_21": 5888.13,
+      "karat_21": 5720.0,
       "ok": true,
       "error": null
     },
     {
+      "source": "gold_era",
+      "url": "https://gold-era.eg/gold-price/",
+      "karat_21": null,
+      "ok": false,
+      "error": "Error:Page.evaluate: SyntaxError: Invalid or unexpected token\n    at eval (<anonymous>)\n    at UtilityScript.evaluate (<anonymous>:377:30)\n    at UtilityScript.<anonymous> (<anonymous>:1:47)"
+    },
+    {
       "source": "golden_circle",
       "url": "https://golden-circle.net/ar/prices",
-      "karat_21": 5723.29,
+      "karat_21": 5723.46,
       "ok": true,
       "error": null
     },
