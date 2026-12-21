@@ -606,30 +606,37 @@ def _prepare_ocr_variant(img: Image.Image, mode: str) -> Image.Image:
 
 
 def _smart_ocr_photo(img_path: Path, expected_21k: float | None = None, channel_name: str = "") -> dict[str, Any]:
-    """Multi-crop/multi-preprocessing OCR; collect and score every result instead of first-hit wins."""
+    """OCR price-table graphics using overlapping vertical and column crops."""
     try:
         base = Image.open(img_path).convert("RGB")
         w, h = base.size
         if w < 10 or h < 10:
             return {"text": "", "val": None, "origin": None, "band": None, "candidates": []}
 
-        # Keep known channel-specific crops, but always include full image and
-        # overlapping generic regions to tolerate template/layout changes.
-        bands = [("full", 0.0, 1.0), ("top_0_50", 0.0, 0.50),
-                 ("mid_20_75", 0.20, 0.75)]
-        if channel_name == "younan_telegram":
-            bands.insert(0, ("mid_18_65", 0.18, 0.65))
-        elif channel_name == "omar_reda_telegram":
-            bands.insert(0, ("top_0_42", 0.0, 0.42))
+        # Egyptian Telegram posts often contain either one 3-karat table or
+        # two narrow BTC/SAM tables side-by-side. OCR each table separately too.
+        regions = [
+            ("full", base),
+            ("top_0_65", base.crop((0, 0, w, int(h * .65)))),
+            ("mid_15_85", base.crop((0, int(h * .15), w, int(h * .85)))),
+        ]
+        if w >= h * 1.15:
+            regions.extend([
+                ("left_table", base.crop((0, 0, int(w * .51), h))),
+                ("right_table", base.crop((int(w * .49), 0, w, h))),
+            ])
+        else:
+            # Portrait graphics: isolate central table area, often below logo/header.
+            regions.append(("central_table", base.crop((0, int(h * .18), w, int(h * .78)))))
 
         records: list[dict[str, Any]] = []
         snippets: list[str] = []
         seen_text: set[str] = set()
-        for band_name, y0_r, y1_r in bands:
-            crop = base.crop((0, max(0, int(h*y0_r)), w, min(h, max(1, int(h*y1_r)))))
+        for band_name, crop in regions:
             for mode in ("clean", "binarized", "inverted"):
                 proc = _prepare_ocr_variant(crop, mode)
-                for psm in (6, 11, 4):
+                # Table layouts benefit from block, column, and sparse-text modes.
+                for psm in (6, 4, 11, 12):
                     for lang in ("eng", "eng+ara"):
                         try:
                             txt = pytesseract.image_to_string(proc, config=f"--oem 3 --psm {psm} -l {lang}")
@@ -638,20 +645,16 @@ def _smart_ocr_photo(img_path: Path, expected_21k: float | None = None, channel_
                         compact = " ".join(txt.split())
                         if compact and compact not in seen_text:
                             seen_text.add(compact)
-                            snippets.append(compact[:220])
+                            snippets.append(compact[:300])
                         val = _extract_21k_from_text(txt, expected_21k=expected_21k, allow_loose_fallback=True)
                         if val is None:
                             continue
-                        # A modest score: explicit 21K/price-side labels, anchoring,
-                        # and repeated agreement matter more than one OCR pass.
-                        label_score = 2 if re.search(r"21\s*k|عيار\s*21|21\s*عيار", txt, re.I) else 0
+                        label_score = 3 if re.search(r"21\\s*k|عيار\\s*21|21\\s*عيار|عيار\\s*٢١", txt, re.I) else 0
                         anchor_score = 2 if expected_21k and abs(val-expected_21k)/expected_21k <= 0.035 else 0
                         records.append({"val": val, "text": txt, "origin": f"smart_ocr:{band_name}:{mode}:psm{psm}:{lang}",
                                         "band": band_name, "score": label_score + anchor_score})
 
         if records:
-            # Cluster values by agreement (±1.5%); select the strongest cluster,
-            # then median it. This suppresses isolated hallucinated digits.
             clusters = []
             for rec in records:
                 cluster = [r for r in records if abs(r["val"]-rec["val"])/max(rec["val"], 1) <= 0.015]
