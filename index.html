@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>مؤشر أسعار الذهب الاسترشادي — مصر</title>
+  <style>
+    :root {
+      --bg: #0f131a;
+      --card: #171d28;
+      --card-2: #1e2635;
+      --text: #eef2f7;
+      --muted: #9aa7bc;
+      --gold: #f4c44e;
+      --ok: #2ecc71;
+      --err: #ff6b6b;
+      --border: #2a3447;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Tahoma, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    .container {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 24px 16px 48px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 20px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 1.45rem;
+      color: var(--gold);
+    }
+    .subtitle {
+      color: var(--muted);
+      font-size: 0.9rem;
+      margin-top: 4px;
+    }
+    .actions {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+    }
+    button {
+      background: var(--card-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 9px 14px;
+      border-radius: 10px;
+      cursor: pointer;
+      font-size: 0.9rem;
+    }
+    button:hover { border-color: var(--gold); }
+    .banner {
+      background: rgba(244, 196, 78, 0.08);
+      border: 1px solid rgba(244, 196, 78, 0.3);
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-size: 0.9rem;
+      color: #f7df9c;
+      margin-bottom: 20px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+    }
+    .card .label { color: var(--muted); font-size: 0.85rem; }
+    .card .value {
+      font-size: 1.55rem;
+      font-weight: 700;
+      margin-top: 6px;
+      color: var(--text);
+    }
+    .card.featured { border-color: rgba(244, 196, 78, 0.55); }
+    .card.featured .value { color: var(--gold); }
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 10px;
+      margin-bottom: 22px;
+    }
+    .meta-item {
+      background: var(--card-2);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 0.85rem;
+    }
+    .meta-item span { display: block; color: var(--muted); font-size: 0.78rem; }
+    section {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      margin-bottom: 20px;
+    }
+    section h2 {
+      margin: 0 0 14px;
+      font-size: 1.1rem;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.9rem;
+    }
+    th, td {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      text-align: right;
+    }
+    th { color: var(--muted); font-weight: 600; }
+    .ok { color: var(--ok); font-weight: 600; }
+    .err { color: var(--err); font-weight: 600; }
+    .calc-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      align-items: end;
+    }
+    label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 6px; }
+    input, select {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 0.95rem;
+    }
+    .calc-result {
+      margin-top: 14px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: var(--card-2);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 18px;
+      font-size: 0.95rem;
+    }
+    .error-box {
+      background: rgba(255, 107, 107, 0.12);
+      border: 1px solid rgba(255, 107, 107, 0.4);
+      color: #ffb3b3;
+      padding: 12px 14px;
+      border-radius: 12px;
+      margin-bottom: 16px;
+      display: none;
+    }
+    .muted { color: var(--muted); font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>مؤشر أسعار الذهب الاسترشادي</h1>
+        <div class="subtitle" id="updatedAtText">جاري تحميل البيانات...</div>
+      </div>
+      <div class="actions">
+        <button type="button" id="refreshBtn">تحديث الآن</button>
+      </div>
+    </header>
+
+    <div class="banner">
+      تنبيه: الأسعار المعروضة <strong>استرشادية فقط</strong> ومحسوبة إحصائياً من مصادر متعددة لأغراض المتابعة، وليست تسعيراً ملزماً للبيع أو الشراء ولا تشمل المصنعية أو الدمغة أو الضريبة.
+    </div>
+
+    <div class="error-box" id="errorBox"></div>
+
+    <div class="grid">
+      <div class="card featured">
+        <div class="label">عيار 21 (الجرام)</div>
+        <div class="value" id="p21">—</div>
+      </div>
+      <div class="card">
+        <div class="label">عيار 24 (الجرام)</div>
+        <div class="value" id="p24">—</div>
+      </div>
+      <div class="card">
+        <div class="label">عيار 18 (الجرام)</div>
+        <div class="value" id="p18">—</div>
+      </div>
+      <div class="card">
+        <div class="label">جنيه ذهب (8 جم عيار 21)</div>
+        <div class="value" id="pPound">—</div>
+      </div>
+    </div>
+
+    <div class="meta-grid">
+      <div class="meta-item"><span>وضع الحساب</span><strong id="sourceMode">—</strong></div>
+      <div class="meta-item"><span>المصادر الناجحة</span><strong id="sourcesCount">—</strong></div>
+      <div class="meta-item"><span>المرجع العالمي (عيار 21)</span><strong id="globalRef">—</strong></div>
+      <div class="meta-item"><span>فرق السوق عن العالمي</span><strong id="spreadPct">—</strong></div>
+    </div>
+
+    <section>
+      <h2>حاسبة الذهب السريعة</h2>
+      <div class="calc-grid">
+        <div>
+          <label for="karatSelect">العيار</label>
+          <select id="karatSelect">
+            <option value="21" selected>عيار 21</option>
+            <option value="24">عيار 24</option>
+            <option value="22">عيار 22</option>
+            <option value="18">عيار 18</option>
+            <option value="14">عيار 14</option>
+          </select>
+        </div>
+        <div>
+          <label for="gramsInput">الوزن (جرام)</label>
+          <input type="number" id="gramsInput" value="10" min="0" step="0.1" />
+        </div>
+        <div>
+          <label for="makingInput">مصنعية / دمغة لكل جرام (اختياري)</label>
+          <input type="number" id="makingInput" value="0" min="0" step="1" />
+        </div>
+      </div>
+      <div class="calc-result">
+        <div>قيمة الذهب الخام: <strong id="goldOnly">—</strong></div>
+        <div>إجمالي بالمصنعية: <strong id="goldWithMaking">—</strong></div>
+      </div>
+    </section>
+
+    <section id="sourcesSection" style="display:none;">
+      <h2>قراءات المصادر الخام والانحراف عن السعر النهائي</h2>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>المصدر</th>
+              <th>عيار 21</th>
+              <th>الفرق عن النهائي</th>
+              <th>الحالة</th>
+              <th>ملاحظة / خطأ</th>
+            </tr>
+          </thead>
+          <tbody id="sourcesBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const PRICES_URL = "./prices.json";
+    let latestData = null;
+
+    const fmt = (num, digits = 1) => {
+      if (num === null || num === undefined || Number.isNaN(Number(num))) return "—";
+      return Number(num).toLocaleString("en-US", {
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits,
+      }) + " ج.م";
+    };
+
+    function updateCalculator() {
+      if (!latestData || !latestData.prices) return;
+      const karat = document.getElementById("karatSelect").value;
+      const grams = Math.max(0, parseFloat(document.getElementById("gramsInput").value) || 0);
+      const making = Math.max(0, parseFloat(document.getElementById("makingInput").value) || 0);
+      const unitPrice = Number(latestData.prices[karat] || 0);
+
+      const rawTotal = grams * unitPrice;
+      const totalWithMaking = rawTotal + (grams * making);
+
+      document.getElementById("goldOnly").textContent = fmt(rawTotal, 0);
+      document.getElementById("goldWithMaking").textContent = fmt(totalWithMaking, 0);
+    }
+
+    function renderData(data) {
+      latestData = data;
+      const p = data.prices || {};
+
+      document.getElementById("p21").textContent = fmt(p["21"], 1);
+      document.getElementById("p24").textContent = fmt(p["24"], 1);
+      document.getElementById("p18").textContent = fmt(p["18"], 1);
+      document.getElementById("pPound").textContent = fmt(p["gold_pound_8g_21"], 0);
+
+      const dt = data.updated_at ? new Date(data.updated_at) : null;
+      document.getElementById("updatedAtText").textContent = dt && !Number.isNaN(dt.getTime())
+        ? "آخر تحديث: " + dt.toLocaleString("ar-EG", { dateStyle: "medium", timeStyle: "short" })
+        : "آخر تحديث: غير متاح";
+
+      document.getElementById("sourceMode").textContent = data.source_mode || "—";
+      document.getElementById("sourcesCount").textContent =
+        (data.sources_ok !== undefined && data.sources_total !== undefined)
+          ? `${data.sources_ok} / ${data.sources_total}`
+          : "—";
+      document.getElementById("globalRef").textContent =
+        data.global_ref_21 != null ? fmt(data.global_ref_21, 1) : "غير مفعّل";
+      document.getElementById("spreadPct").textContent =
+        data.spread_pct != null ? `${data.spread_pct}%` : "—";
+
+      const section = document.getElementById("sourcesSection");
+      const tbody = document.getElementById("sourcesBody");
+      const quotes = Array.isArray(data.debug_quotes) ? data.debug_quotes : [];
+      const final21 = Number(p["21"] || 0);
+
+      if (quotes.length > 0) {
+        section.style.display = "block";
+        tbody.innerHTML = quotes.map(q => {
+          const val = q.karat_21 != null ? Number(q.karat_21) : null;
+          let diffText = "—";
+          if (val !== null && final21 > 0) {
+            const diffPct = (((val - final21) / final21) * 100).toFixed(2);
+            diffText = `${diffPct > 0 ? "+" : ""}${diffPct}%`;
+          }
+          return `
+            <tr>
+              <td><code>${q.source || "-"}</code></td>
+              <td>${val !== null ? fmt(val, 1) : "—"}</td>
+              <td>${diffText}</td>
+              <td class="${q.ok ? "ok" : "err"}">${q.ok ? "ناجح" : "فشل"}</td>
+              <td class="muted">${q.error || "—"}</td>
+            </tr>
+          `;
+        }).join("");
+      } else {
+        section.style.display = "none";
+      }
+
+      updateCalculator();
+    }
+
+    async function loadPrices(bustCache = false) {
+      const errorBox = document.getElementById("errorBox");
+      errorBox.style.display = "none";
+      try {
+        const url = bustCache ? `${PRICES_URL}?t=${Date.now()}` : PRICES_URL;
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        renderData(data);
+      } catch (err) {
+        errorBox.textContent = `تعذر تحميل prices.json: ${err.message}`;
+        errorBox.style.display = "block";
+      }
+    }
+
+    document.getElementById("refreshBtn").addEventListener("click", () => loadPrices(true));
+    document.getElementById("karatSelect").addEventListener("change", updateCalculator);
+    document.getElementById("gramsInput").addEventListener("input", updateCalculator);
+    document.getElementById("makingInput").addEventListener("input", updateCalculator);
+
+    loadPrices(false);
+  </script>
+</body>
+</html>
