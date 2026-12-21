@@ -313,7 +313,7 @@
 
       const dt = data.updated_at ? new Date(data.updated_at) : null;
       document.getElementById("updatedAtText").textContent = dt && !Number.isNaN(dt.getTime())
-        ? "آخر تحديث: " + dt.toLocaleString("ar-EG", { dateStyle: "medium", timeStyle: "short" })
+        ? "آخر تحديث: " + dt.toLocaleString("ar-EG-u-nu-latn", { dateStyle: "medium", timeStyle: "short" })
         : "آخر تحديث: غير متاح";
 
       document.getElementById("sourceMode").textContent = data.source_mode || "—";
@@ -339,7 +339,7 @@
         if (!isoStr) return "—";
         const d = new Date(isoStr);
         if (Number.isNaN(d.getTime())) return "—";
-        return d.toLocaleString("ar-EG", {
+        return d.toLocaleString("ar-EG-u-nu-latn", {
           timeZone: "Africa/Cairo",
           month: "short",
           day: "numeric",
