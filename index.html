@@ -129,6 +129,21 @@
     th { color: var(--muted); font-weight: 600; }
     .ok { color: var(--ok); font-weight: 600; }
     .err { color: var(--err); font-weight: 600; }
+    .warn { color: var(--gold); font-weight: 600; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      margin-right: 6px;
+      border: 1px solid var(--border);
+      background: var(--card-2);
+    }
+    .badge-stale {
+      color: #ffb3b3;
+      border-color: rgba(255, 107, 107, 0.5);
+      background: rgba(255, 107, 107, 0.14);
+    }
     .calc-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
@@ -248,6 +263,8 @@
               <th>المصدر</th>
               <th>عيار 21</th>
               <th>الفرق عن النهائي</th>
+              <th>آخر تحديث</th>
+              <th>العمر / الوزن</th>
               <th>الحالة</th>
               <th>ملاحظة / خطأ</th>
             </tr>
@@ -311,24 +328,57 @@
       const section = document.getElementById("sourcesSection");
       const tbody = document.getElementById("sourcesBody");
       const quotes = Array.isArray(data.debug_quotes) ? data.debug_quotes : [];
+      const freshnessRows = Array.isArray(data.freshness_table) ? data.freshness_table : [];
+      const freshBySource = Object.fromEntries(
+        freshnessRows.filter(r => r && r.source).map(r => [r.source, r])
+      );
       const final21 = Number(p["21"] || 0);
+
+      const fmtTime = (isoStr) => {
+        if (!isoStr) return "—";
+        const d = new Date(isoStr);
+        if (Number.isNaN(d.getTime())) return "—";
+        return d.toLocaleString("ar-EG", {
+          timeZone: "Africa/Cairo",
+          month: "short",
+          day: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+      };
 
       if (quotes.length > 0) {
         section.style.display = "block";
         tbody.innerHTML = quotes.map(q => {
+          const fr = freshBySource[q.source] || {};
           const val = q.karat_21 != null ? Number(q.karat_21) : null;
           let diffText = "—";
           if (val !== null && final21 > 0) {
             const diffPct = (((val - final21) / final21) * 100).toFixed(2);
             diffText = `${diffPct > 0 ? "+" : ""}${diffPct}%`;
           }
+          const updatedIso = q.price_updated_at || fr.price_updated_at || null;
+          const ageH = q.price_age_hours ?? fr.price_age_hours;
+          const weight = q.effective_weight ?? q.freshness_weight ?? fr.freshness_weight;
+          const excluded = Boolean(q.excluded_due_to_age ?? fr.excluded_due_to_age);
+          const statusLabel = excluded ? "مستبعد (قديم)" : (q.ok ? "ناجح" : "فشل");
+          const statusClass = excluded ? "warn" : (q.ok ? "ok" : "err");
+          const ageWeightText = (ageH != null)
+            ? `${Number(ageH).toFixed(1)} س${weight != null ? ` · w=${Number(weight).toFixed(2)}` : ""}`
+            : "—";
+          const noteText = excluded
+            ? `<span class="badge badge-stale">قديم &gt; ${q.max_age_hours ?? fr.max_age_hours ?? ""}س</span>`
+            : (q.error || "—");
+
           return `
             <tr>
               <td><code>${q.source || "-"}</code></td>
               <td>${val !== null ? fmt(val, 1) : "—"}</td>
               <td>${diffText}</td>
-              <td class="${q.ok ? "ok" : "err"}">${q.ok ? "ناجح" : "فشل"}</td>
-              <td class="muted">${q.error || "—"}</td>
+              <td class="muted">${fmtTime(updatedIso)}</td>
+              <td class="muted">${ageWeightText}</td>
+              <td class="${statusClass}">${statusLabel}</td>
+              <td class="muted">${noteText}</td>
             </tr>
           `;
         }).join("");
