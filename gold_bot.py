@@ -324,6 +324,19 @@ def _extract_21k_candidates_from_segment(segment: str, expected_21k: float | Non
         return []
     s = re.sub(r"\s+", " ", _strip_contact_noise(_normalize_digits(segment))).strip()
 
+    sell_patterns = [
+        r"(?:البيع|بيع|sell)\s*[:\-]?\s*(?:local\s*gold\s*)?عيار\s*21\s*[:\-]?\s*(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
+        r"(?:البيع|بيع|sell)\s*[:\-]?\s*(?:local\s*gold\s*21|21\s*[kK]|21k|c21)\s*[:\-]?\s*(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
+    ]
+    for pat in sell_patterns:
+        m = re.search(pat, s, flags=re.IGNORECASE)
+        if m:
+            v = _clean_num(m.group(1))
+            if v is not None:
+                c, _ = _match_karat_to_expected(v, expected_21k, tol=GLOBAL_BAND_TOL)
+                if c is not None:
+                    return [c]
+
     row_patterns = [
         r"(?:local\s*gold\s*)?عيار\s*21([^\n|]{0,80})",
         r"(?:local\s*gold\s*21|21\s*[kK]|21k|c21)([^\n|]{0,80})",
@@ -491,7 +504,7 @@ def _extract_goldbullion_21k_from_html(html: str, expected_21k: float | None = N
                 if expected_21k:
                     near = [n for n in nums if abs(n - expected_21k) / expected_21k <= GLOBAL_BAND_TOL]
                     if near:
-                        return min(near) if len(near) >= 2 and (max(near) - min(near)) <= 120 else max(near)
+                        return max(near)
                 # Prefer the lower/sell-side value if a close pair is present, else max
                 s_nums = sorted(nums)
                 if len(s_nums) >= 2 and (s_nums[1] - s_nums[0]) <= 120:
@@ -962,11 +975,15 @@ async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, 
                     """() => {
                         const rows = Array.from(document.querySelectorAll('table tr, [role="row"], .price-row, .gold-row'));
                         const tableLines = rows.map(r => (r.innerText || '').replace(/\t+/g, ' | ').trim()).filter(Boolean);
-                        const bodyTxt = (document.body && document.body.innerText) ? document.body.innerText : '';
-                        return tableLines.join('\n') + '\n' + bodyTxt;
+                        return tableLines.join('\n');
                     }"""
                 )
-                val = _extract_21k_from_text(rows_text, expected_21k=expected_21k, allow_loose_fallback=True)
+                val = _extract_goldbullion_21k_from_html(
+                    "".join(f"<tr><td>{ln}</td></tr>" for ln in rows_text.splitlines()),
+                    expected_21k=expected_21k,
+                )
+                if val is None:
+                    val = _extract_21k_from_text(rows_text, expected_21k=expected_21k, allow_loose_fallback=False)
                 if val is not None:
                     logger.info("[gold_era:dom_table] extracted 21K = %.2f", val)
                     return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
