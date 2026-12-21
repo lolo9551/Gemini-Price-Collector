@@ -964,12 +964,14 @@ def _ocr_table_fast(img_path: Path, expected_21k: float | None = None) -> str:
 
 
 async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, Any]:
-    # Fast HTTP pass first (English & Arabic pages sometimes render Local Gold 21 directly)
+    # Fast HTTP pass first (English & Arabic pages)
     for url in (GOLD_ERA_URL, "https://gold-era.eg/ar/gold-price/"):
         try:
             html_txt = await asyncio.to_thread(_fetch_html, url, 10, 0)
-            txt = _strip_tags(html_txt)
-            val = _extract_21k_from_text(txt, expected_21k=expected_21k, allow_loose_fallback=True)
+            val = _extract_goldbullion_21k_from_html(html_txt, expected_21k=expected_21k)
+            if val is None:
+                txt = _strip_tags(html_txt)
+                val = _extract_21k_from_text(txt, expected_21k=expected_21k, allow_loose_fallback=True)
             if val is not None:
                 logger.info("[gold_era:http] extracted 21K = %.2f from %s", val, url)
                 return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
@@ -1001,22 +1003,31 @@ async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, 
                 pass
 
             for _ in range(3):
-                rows_text = await page.evaluate(
-                    """() => {
-                        const rows = Array.from(document.querySelectorAll('table tr, [role="row"], .price-row, .gold-row'));
-                        const tableLines = rows.map(r => (r.innerText || '').replace(/\t+/g, ' | ').trim()).filter(Boolean);
-                        const bodyTxt = (document.body && document.body.innerText) ? document.body.innerText : '';
-                        return tableLines.join('\n') + '\n' + bodyTxt;
-                    }"""
-                )
+                chunks: list[str] = []
+                try:
+                    table_loc = page.locator("table")
+                    t_count = await table_loc.count()
+                    for i in range(min(t_count, 4)):
+                        t_txt = await table_loc.nth(i).inner_text()
+                        if t_txt:
+                            chunks.append(t_txt)
+                except Exception:
+                    pass
+                try:
+                    body_txt = await page.locator("body").inner_text()
+                    if body_txt:
+                        chunks.append(body_txt)
+                except Exception:
+                    pass
+                combined = "\n".join(chunks)
                 val = _extract_goldbullion_21k_from_html(
-                    "".join(f"<tr><td>{ln}</td></tr>" for ln in rows_text.splitlines()),
+                    "".join(f"<tr><td>{ln}</td></tr>" for ln in combined.splitlines()),
                     expected_21k=expected_21k,
                 )
                 if val is None:
-                    val = _extract_21k_from_text(rows_text, expected_21k=expected_21k, allow_loose_fallback=False)
+                    val = _extract_21k_from_text(combined, expected_21k=expected_21k, allow_loose_fallback=False)
                 if val is not None:
-                    logger.info("[gold_era:dom_table] extracted 21K = %.2f", val)
+                    logger.info("[gold_era:locator] extracted 21K = %.2f", val)
                     return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
                 await page.wait_for_timeout(900)
 
@@ -1028,7 +1039,6 @@ async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, 
             else:
                 await page.screenshot(path=str(SHOT_PATH), full_page=False)
 
-        # Try clean crop + inverted crop for Gold Era's dark table ("Local Gold 21" -> 5,735)
         def _ocr_gold_era_img(path: Path) -> float | None:
             try:
                 base = Image.open(path).convert("L")
