@@ -8,9 +8,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: gold-prices-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   update-prices:
     runs-on: ubuntu-latest
+    timeout-minutes: 8
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -39,7 +44,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y tesseract-ocr tesseract-ocr-eng tesseract-ocr-ara
-          playwright install --with-deps chromium
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            playwright install --with-deps chromium
+          else
+            playwright install-deps chromium
+          fi
 
       - name: Run gold bot
         env:
@@ -50,6 +59,8 @@ jobs:
           ENABLE_SCREENSHOT_OCR: "1"
           DEBUG_SNIPPETS: "1"
         run: |
+          python -m py_compile gold_bot.py
+          python gold_bot.py --check
           python - <<'EOF'
           from gold_bot import run_bot
           run_bot(output_path="prices.json")
@@ -64,6 +75,7 @@ jobs:
             echo "No changes to prices.json"
           else
             git commit -m "chore: update indicative gold prices [skip ci]"
-            git pull --rebase --autostash origin "${GITHUB_REF_NAME:-main}"
-            git push
+            BRANCH="${GITHUB_REF_NAME:-$(git rev-parse --abbrev-ref HEAD)}"
+            git pull --rebase --autostash origin "$BRANCH"
+            git push origin "HEAD:$BRANCH"
           fi
