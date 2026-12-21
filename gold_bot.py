@@ -4,543 +4,310 @@ import logging
 import os
 import re
 import statistics
-import subprocess
-import tempfile
-from dataclasses import dataclass
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
-from urllib.parse import urljoin, urlparse
+from typing import Any
 
-import requests
-from bs4 import BeautifulSoup
+from PIL import Image, ImageEnhance, ImageOps
+import pytesseract
+
+try:
+    from playwright.async_api import async_playwright
+except Exception:  # pragma: no cover
+    async_playwright = None
+
+try:
+    from telethon import TelegramClient
+    from telethon.sessions import StringSession
+except Exception:  # pragma: no cover
+    TelegramClient = None
+    StringSession = None
+
+GOLDBULLION_URL = "https://goldbullioneg.com/"
+MSAGOLD_URL = "https://msagold.com/"
+GOLD_ERA_URL = "https://gold-era.eg/gold-price/"
+ELAMANA_TG_URL = "https://t.me/elamanaAm"
+ELAMANA_TG_ENTITY = "elamanaAm"
+
+OUTPUT_PATH = Path("prices.json")
+SHOT_PATH = Path("/tmp/gold_era.png")
 
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
+    format="%(asctime)s %(levelname)s %(message)s",
 )
 logger = logging.getLogger("gold_bot")
 
-HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/124.0.0.0 Safari/537.36"
-    ),
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8",
-    "Accept-Language": "ar,en-US;q=0.9,en;q=0.8",
-    "Cache-Control": "no-cache",
-}
 
-SOURCES: Dict[str, str] = {
-    "goldbullioneg": "https://goldbullioneg.com/",
-    "msagold": "https://msagold.com/",
-    "gold_era": "https://gold-era.eg/gold-price/",
-}
-
-COMMON_PRICE_PATHS = [
-    "/gold-price/",
-    "/gold-prices/",
-    "/prices/",
-    "/gold/",
-    "/اسعار-الذهب/",
-    "/سعر-الذهب/",
-]
-
-PRICE_LINK_KEYWORDS = (
-    "gold-price",
-    "gold-prices",
-    "gold_price",
-    "prices",
-    "price",
-    "rates",
-    "gold",
-    "ذهب",
-    "اسعار",
-    "سعر",
-)
-
-SKIP_LINK_KEYWORDS = (
-    "cart",
-    "checkout",
-    "account",
-    "login",
-    "register",
-    "privacy",
-    "terms",
-    "about",
-    "contact",
-    "blog",
-    "news",
-    "product",
-    "shop",
-    "wp-json",
-    "feed",
-)
-
-ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
-GRAMS_PER_TROY_OZ = 31.1034768
-DEFAULT_OUTPUT_PATH = Path("prices.json")
-MAX_PAIR_DIFF_RATIO = 0.05
-OUTLIER_BAND_RATIO = 0.04
-MAX_DISCOVERED_PAGES = 4
-DEBUG_SNIPPETS = os.getenv("DEBUG_SNIPPETS", "0").strip().lower() in {"1", "true", "yes"}
-ENABLE_SCREENSHOT_OCR = os.getenv("ENABLE_SCREENSHOT_OCR", "1").strip().lower() in {"1", "true", "yes"}
-
-
-@dataclass
-class QuoteResult:
-    source: str
-    url: str
-    karat_21: Optional[float]
-    ok: bool
-    error: Optional[str] = None
-
-
-def normalize_text(raw: str) -> str:
-    cleaned = raw.translate(ARABIC_DIGITS).replace(",", "")
-    return " ".join(cleaned.split())
-
-
-def is_valid_21k(val: float) -> bool:
-    return 2000.0 <= val <= 15000.0
-
-
-def extract_price_in_range(text: str, low: float = 2000.0, high: float = 15000.0) -> Optional[float]:
-    for match in re.finditer(r"\d{4,5}(?:\.\d+)?", text):
-        val = float(match.group(0))
-        if low <= val <= high:
-            return val
-    return None
-
-
-def debug_snippets(html: str, name: str) -> None:
-    if not DEBUG_SNIPPETS:
-        return
-    soup = BeautifulSoup(html, "html.parser")
-    text = normalize_text(soup.get_text(" ", strip=True))
-    idx = text.find("21")
-    if idx == -1:
-        logger.info("[%s] snippet around 21: NO_21 (len=%d)", name, len(text))
-        return
-    start = max(0, idx - 90)
-    end = min(len(text), idx + 150)
-    logger.info("[%s] snippet around 21: %s", name, text[start:end])
-
-
-def parse_msagold(html: str) -> Optional[float]:
-    soup = BeautifulSoup(html, "html.parser")
-
-    for row in soup.select("table tr"):
-        cells = [normalize_text(c.get_text(" ", strip=True)) for c in row.select("th, td")]
-        if not cells:
-            continue
-        joined = " ".join(cells)
-        if "21" in joined and "جنيه" not in joined and "ديسمبر" not in joined and "2026" not in joined:
-            for cell in cells[1:]:
-                val = extract_price_in_range(cell)
-                if val is not None:
-                    return val
-
-    text = normalize_text(soup.get_text(" ", strip=True))
-    patterns = [
-        r"عيار\s*21\s*\(\s*جرام\s*\)\s*(\d{4,5}(?:\.\d+)?)",
-        r"عيار\s*21\s*[^\d]{0,20}(\d{4,5}(?:\.\d+)?)",
-    ]
-    for pat in patterns:
-        for match in re.finditer(pat, text):
-            val = float(match.group(1))
-            if is_valid_21k(val):
-                return val
-    return None
-
-
-def parse_table_or_text_21k(html: str) -> Optional[float]:
-    soup = BeautifulSoup(html, "html.parser")
-
-    for row in soup.select("table tr"):
-        cells = [normalize_text(c.get_text(" ", strip=True)) for c in row.select("th, td")]
-        if not cells:
-            continue
-        joined = " ".join(cells).lower()
-        if (
-            ("21" in joined and "pound" not in joined and "جنيه" not in joined and "ounce" not in joined)
-            and ("gold" in joined or "عيار" in joined or "21k" in joined or re.search(r"\b21\b", joined))
-        ):
-            for cell in cells[1:]:
-                val = extract_price_in_range(cell)
-                if val is not None:
-                    return val
-
-    text = normalize_text(soup.get_text(" ", strip=True))
-    patterns = [
-        r"(?:local\s*gold|عيار)\s*21[^\d]{0,30}(\d{4,5}(?:\.\d+)?)",
-        r"(?:البيع|بيع)[^\d]{0,25}(?:عيار\s*)?21[^\d]{0,25}(\d{4,5}(?:\.\d+)?)",
-        r"(?:عيار\s*)?21(?:\s*\(?\s*جرام\s*\)?)?[^\d]{0,25}(\d{4,5}(?:\.\d+)?)",
-        r"21\s*k[^\d]{0,25}(\d{4,5}(?:\.\d+)?)",
-    ]
-    for pat in patterns:
-        for match in re.finditer(pat, text, flags=re.IGNORECASE):
-            val = float(match.group(1))
-            if is_valid_21k(val):
-                return val
-    return None
-
-
-def parse_ocr_text_21k(raw_text: str) -> Optional[float]:
-    text = normalize_text(raw_text)
-    patterns = [
-        r"(?:local\s*gold\s*21|gold\s*21|عيار\s*21)[^\d]{0,35}(\d{4}(?:\.\d+)?)",
-        r"\b21\b[^\d]{0,25}(\d{4}(?:\.\d+)?)",
-    ]
-    for pat in patterns:
-        for match in re.finditer(pat, text, flags=re.IGNORECASE):
-            val = float(match.group(1))
-            if is_valid_21k(val):
-                return val
-    return None
-
-
-def capture_and_ocr_gold_era(url: str) -> Optional[float]:
-    if not ENABLE_SCREENSHOT_OCR:
+def _clean_num(raw: str) -> float | None:
+    if not raw:
         return None
+    s = raw.replace(",", "").replace("٬", "").strip()
     try:
-        from playwright.sync_api import sync_playwright
-    except ImportError:
-        logger.warning("[gold_era:ocr] playwright not installed")
+        return float(s)
+    except ValueError:
         return None
 
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        shot_path = Path(tmp_dir) / "gold_era.png"
-        try:
-            with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True)
-                context = browser.new_context(
-                    viewport={"width": 1366, "height": 1800},
-                    user_agent=HEADERS["User-Agent"],
-                    locale="en-US",
-                )
-                page = context.new_page()
-                page.goto(url, wait_until="domcontentloaded", timeout=30000)
-                page.wait_for_timeout(5000)
 
-                # Try DOM text first after JS rendering
-                rendered_text = page.evaluate("() => document.body ? document.body.innerText : ''")
-                dom_price = parse_ocr_text_21k(rendered_text or "")
-                if dom_price is not None:
-                    browser.close()
-                    logger.info("[gold_era:rendered] extracted 21K = %.2f", dom_price)
-                    return dom_price
+def _extract_21k_from_text(text: str) -> float | None:
+    if not text:
+        return None
+    normalized = re.sub(r"\s+", " ", text)
+    patterns = [
+        r"(?:عيار\s*21|21\s*[kK]|21k|c21)[^\d]{0,40}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
+        r"(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)[^\n\r]{0,25}(?:عيار\s*21|21\s*[kK]|21k)",
+    ]
+    for pat in patterns:
+        for m in re.finditer(pat, normalized, flags=re.IGNORECASE):
+            val = _clean_num(m.group(1))
+            if val is not None and 1500.0 <= val <= 25000.0:
+                return round(val, 2)
+    return None
 
-                page.screenshot(path=str(shot_path), full_page=True)
-                browser.close()
-        except Exception as exc:
-            logger.warning("[gold_era:screenshot] failed: %s", exc)
-            return None
 
-        # Run Tesseract OCR on captured screenshot
-        try:
-            proc = subprocess.run(
-                ["tesseract", str(shot_path), "stdout", "--psm", "6"],
-                capture_output=True,
-                text=True,
-                timeout=25,
-                check=False,
+def _fetch_html(url: str, timeout: int = 20) -> str:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/131.0.0.0 Safari/537.36"
+            ),
+            "Accept-Language": "ar,en-US;q=0.9,en;q=0.8",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="ignore")
+
+
+def _strip_tags(html: str) -> str:
+    cleaned = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", html, flags=re.S | re.I)
+    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def fetch_goldbullioneg() -> dict[str, Any]:
+    try:
+        html = _fetch_html(GOLDBULLION_URL)
+        text = _strip_tags(html)
+        idx = text.find("21")
+        snippet = text[max(0, idx - 80) : idx + 140] if idx != -1 else text[:200]
+        logger.info("[goldbullioneg] snippet around 21: %s", snippet)
+        val = _extract_21k_from_text(text)
+        if val is not None:
+            logger.info("[goldbullioneg] extracted 21K = %.2f from %s", val, GOLDBULLION_URL)
+            return {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": val, "ok": True, "error": None}
+        return {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
+    except Exception as exc:
+        logger.warning("[goldbullioneg] fetch error: %s", exc)
+        return {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": None, "ok": False, "error": str(exc)}
+
+
+def fetch_msagold() -> dict[str, Any]:
+    try:
+        html = _fetch_html(MSAGOLD_URL)
+        text = _strip_tags(html)
+        idx = text.find("21")
+        snippet = text[max(0, idx - 80) : idx + 140] if idx != -1 else text[:200]
+        logger.info("[msagold] snippet around 21: %s", snippet)
+        val = _extract_21k_from_text(text)
+        if val is not None:
+            logger.info("[msagold] extracted 21K = %.2f from %s", val, MSAGOLD_URL)
+            return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": val, "ok": True, "error": None}
+        return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
+    except Exception as exc:
+        logger.warning("[msagold] fetch error: %s", exc)
+        return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": None, "ok": False, "error": str(exc)}
+
+
+def _ocr_image_variants(img_path: Path) -> str:
+    base = Image.open(img_path).convert("L")
+    w, h = base.size
+    upscaled = base.resize((min(w * 2, 4000), min(h * 2, 8000)), Image.Resampling.LANCZOS)
+    high_contrast = ImageEnhance.Contrast(ImageOps.autocontrast(upscaled)).enhance(1.8)
+
+    chunks: list[str] = []
+    for img in (upscaled, high_contrast):
+        for psm in ("--psm 6", "--psm 4", "--psm 11"):
+            for lang in ("eng+ara", "eng"):
+                try:
+                    txt = pytesseract.image_to_string(img, config=f"{psm} -l {lang}")
+                    if txt:
+                        chunks.append(txt)
+                    break
+                except Exception:
+                    continue
+    return "\n".join(chunks)
+
+
+async def _fetch_gold_era_async() -> dict[str, Any]:
+    if async_playwright is None:
+        return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": "playwright_not_installed"}
+
+    try:
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            context = await browser.new_context(
+                user_agent=(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/131.0.0.0 Safari/537.36"
+                ),
+                viewport={"width": 1366, "height": 900},
             )
-            if proc.returncode != 0:
-                logger.warning("[gold_era:ocr] tesseract unavailable or failed: %s", proc.stderr.strip()[:120])
-                return None
-            ocr_price = parse_ocr_text_21k(proc.stdout)
-            if ocr_price is not None:
-                logger.info("[gold_era:ocr] extracted 21K = %.2f", ocr_price)
-                return ocr_price
-        except FileNotFoundError:
-            logger.warning("[gold_era:ocr] tesseract binary not found")
-        except Exception as exc:
-            logger.warning("[gold_era:ocr] error: %s", exc)
+            page = await context.new_page()
 
-    return None
-
-
-ADAPTERS: Dict[str, Callable[[str], Optional[float]]] = {
-    "goldbullioneg": parse_table_or_text_21k,
-    "msagold": parse_msagold,
-    "gold_era": parse_table_or_text_21k,
-}
-
-
-def _candidate_subpages(base_url: str, html: str) -> List[str]:
-    base_parsed = urlparse(base_url)
-    base_root = f"{base_parsed.scheme}://{base_parsed.netloc}"
-    scored: List[Tuple[int, str]] = []
-    seen = {base_url.rstrip("/").lower()}
-
-    for path in COMMON_PRICE_PATHS:
-        full = urljoin(base_root + "/", path.lstrip("/"))
-        norm = full.rstrip("/").lower()
-        if norm not in seen:
-            seen.add(norm)
-            scored.append((1, full))
-
-    soup = BeautifulSoup(html, "html.parser")
-    for anchor in soup.select("a[href]"):
-        href = (anchor.get("href") or "").strip()
-        if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
-            continue
-        full = urljoin(base_url, href).split("#", 1)[0]
-        parsed = urlparse(full)
-        if parsed.netloc.lower() != base_parsed.netloc.lower():
-            continue
-        if re.search(r"\.(?:jpg|jpeg|png|webp|gif|svg|pdf|zip|css|js)$", parsed.path, re.I):
-            continue
-
-        norm = full.rstrip("/").lower()
-        if norm in seen:
-            continue
-        seen.add(norm)
-
-        haystack = f"{parsed.path} {anchor.get_text(' ', strip=True)}".lower()
-        if any(bad in haystack for bad in SKIP_LINK_KEYWORDS):
-            continue
-
-        score = sum(2 for kw in PRICE_LINK_KEYWORDS if kw in haystack)
-        if score > 0:
-            scored.append((score, full))
-
-    scored.sort(key=lambda item: (-item[0], item[1]))
-    return [url for _, url in scored[:MAX_DISCOVERED_PAGES]]
-
-
-def _fetch_html(session: requests.Session, url: str) -> Tuple[str, str]:
-    resp = session.get(url, timeout=20, allow_redirects=True)
-    resp.raise_for_status()
-    return resp.text, resp.url
-
-
-def fetch_source(name: str, url: str) -> QuoteResult:
-    parser = ADAPTERS[name]
-    session = requests.Session()
-    session.headers.update(HEADERS)
-    try:
-        html, final_url = _fetch_html(session, url)
-        debug_snippets(html, name)
-        price = parser(html)
-        if price is not None:
-            logger.info("[%s] extracted 21K = %.2f from %s", name, price, final_url)
-            return QuoteResult(name, final_url, price, True, None)
-
-        for candidate_url in _candidate_subpages(final_url, html):
+            await page.goto(GOLD_ERA_URL, wait_until="domcontentloaded", timeout=45000)
             try:
-                sub_html, sub_final = _fetch_html(session, candidate_url)
-                sub_price = parser(sub_html)
-                if sub_price is not None:
-                    debug_snippets(sub_html, f"{name}:sub")
-                    logger.info("[%s] discovered 21K = %.2f from %s", name, sub_price, sub_final)
-                    return QuoteResult(name, sub_final, sub_price, True, None)
+                await page.wait_for_load_state("networkidle", timeout=20000)
             except Exception:
-                continue
+                pass
 
-        if name == "gold_era":
-            ocr_price = capture_and_ocr_gold_era(final_url)
-            if ocr_price is not None:
-                return QuoteResult(name, final_url, ocr_price, True, None)
-            return QuoteResult(name, final_url, None, False, "screenshot_ocr_no_21k")
+            for _ in range(8):
+                body_text = await page.evaluate("() => document.body ? document.body.innerText : ''")
+                val = _extract_21k_from_text(body_text)
+                if val is not None:
+                    logger.info("[gold_era:rendered] extracted 21K = %.2f", val)
+                    await browser.close()
+                    return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
+                await page.evaluate("() => window.scrollBy(0, 600)")
+                await page.wait_for_timeout(1200)
 
-        return QuoteResult(name, final_url, None, False, "karat_21_not_found_in_html")
+            await page.evaluate("() => window.scrollTo(0, 0)")
+            await page.wait_for_timeout(800)
+            SHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
+            await page.screenshot(path=str(SHOT_PATH), full_page=True)
+
+            ocr_text = _ocr_image_variants(SHOT_PATH)
+            val = _extract_21k_from_text(ocr_text)
+            await browser.close()
+
+            if val is not None:
+                logger.info("[gold_era:ocr] extracted 21K = %.2f", val)
+                return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
+
+            logger.info("[gold_era] snippet around 21: NO_21 (len=%d)", len(ocr_text))
+            return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": "screenshot_ocr_no_21k"}
     except Exception as exc:
-        logger.warning("[%s] fetch error: %s", name, exc)
-        if name == "gold_era":
-            ocr_price = capture_and_ocr_gold_era(url)
-            if ocr_price is not None:
-                return QuoteResult(name, url, ocr_price, True, None)
-        return QuoteResult(name, url, None, False, str(exc)[:140])
+        logger.warning("[gold_era] error: %s", exc)
+        return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": str(exc)}
 
 
-async def _fetch_elamana_async() -> Optional[float]:
-    api_id = os.getenv("TG_API_ID")
-    api_hash = os.getenv("TG_API_HASH")
-    session_str = os.getenv("TG_SESSION")
-    if not (api_id and api_hash and session_str):
-        return None
+async def _fetch_elamana_async() -> dict[str, Any]:
+    api_id_raw = (os.getenv("TG_API_ID") or "").strip()
+    api_hash = (os.getenv("TG_API_HASH") or "").strip()
+    raw_session = os.getenv("TG_SESSION") or ""
+    session_str = "".join(raw_session.split())
+
+    if not api_id_raw or not api_hash or not session_str:
+        return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": None, "ok": False, "error": "secrets_not_configured"}
+
+    if TelegramClient is None or StringSession is None:
+        return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": None, "ok": False, "error": "telethon_not_installed"}
 
     try:
-        from telethon import TelegramClient
-        from telethon.sessions import StringSession
-    except ImportError:
-        logger.warning("[elamana_telegram] telethon not installed")
-        return None
+        api_id = int(api_id_raw)
+        logger.info("[elamana_telegram] session_len=%d", len(session_str))
+        client = TelegramClient(StringSession(session_str), api_id, api_hash)
+        await client.connect()
+        try:
+            if not await client.is_user_authorized():
+                return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": None, "ok": False, "error": "session_unauthorized"}
 
-    async with TelegramClient(StringSession(session_str), int(api_id), api_hash) as client:
-        async for msg in client.iter_messages("elamanaAm", limit=15):
-            if not msg.text:
-                continue
-            text = normalize_text(msg.text)
-            match = re.search(r"البيع\s*:?\s*عيار\s*21[^\d]*(\d{4,5}(?:\.\d+)?)", text)
-            if match:
-                val = float(match.group(1))
-                if is_valid_21k(val):
-                    return val
-            fallback = re.search(r"عيار\s*21[^\d]*(\d{4,5}(?:\.\d+)?)", text)
-            if fallback:
-                val = float(fallback.group(1))
-                if is_valid_21k(val):
-                    return val
-    return None
+            messages = await client.get_messages(ELAMANA_TG_ENTITY, limit=15)
+            for msg in messages:
+                txt = getattr(msg, "message", None) or ""
+                val = _extract_21k_from_text(txt)
+                if val is not None:
+                    logger.info("[elamana_telegram] extracted 21K = %.2f", val)
+                    return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": val, "ok": True, "error": None}
 
-
-def fetch_elamana_telegram() -> QuoteResult:
-    url = "https://t.me/elamanaAm"
-    if not (os.getenv("TG_API_ID") and os.getenv("TG_API_HASH") and os.getenv("TG_SESSION")):
-        return QuoteResult("elamana_telegram", url, None, False, "secrets_not_configured")
-    try:
-        price = asyncio.run(_fetch_elamana_async())
-        if price is None:
-            return QuoteResult("elamana_telegram", url, None, False, "karat_21_not_found_in_tg")
-        logger.info("[elamana_telegram] extracted 21K = %.2f", price)
-        return QuoteResult("elamana_telegram", url, price, True, None)
+            return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": None, "ok": False, "error": "karat_21_not_found_in_tg"}
+        finally:
+            await client.disconnect()
     except Exception as exc:
-        return QuoteResult("elamana_telegram", url, None, False, str(exc)[:140])
+        logger.warning("[elamana_telegram] error: %s", exc)
+        return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": None, "ok": False, "error": str(exc)}
 
 
-def fetch_global_ref_21() -> Optional[float]:
-    api_key = os.getenv("GOLDAPI_KEY")
-    if not api_key:
+def _compute_trimmed_mean(values: list[float]) -> float:
+    if len(values) >= 3:
+        ordered = sorted(values)
+        return round(statistics.mean(ordered[1:-1]), 2)
+    return round(statistics.mean(values), 2)
+
+
+def _derive_karats(k21: float) -> dict[str, float]:
+    k24 = round(k21 * (24.0 / 21.0), 2)
+    k22 = round(k21 * (22.0 / 21.0), 2)
+    k18 = round(k21 * (18.0 / 21.0), 2)
+    k14 = round(k21 * (14.0 / 21.0), 2)
+    pound_8g = round(k21 * 8.0, 2)
+    ounce_24_equiv = round(k24 * 31.1034768, 2)
+    return {
+        "24": k24,
+        "22": k22,
+        "21": round(k21, 2),
+        "18": k18,
+        "14": k14,
+        "gold_pound_8g_21": pound_8g,
+        "ounce_24_gram_equiv": ounce_24_equiv,
+    }
+
+
+def _load_previous_prices() -> dict[str, Any] | None:
+    if not OUTPUT_PATH.exists():
         return None
     try:
-        resp = requests.get(
-            "https://www.goldapi.io/api/XAU/EGP",
-            headers={"x-access-token": api_key, "Content-Type": "application/json"},
-            timeout=15,
-        )
-        resp.raise_for_status()
-        payload = resp.json()
-        price_24 = float(payload["price_gram_24k"])
-        return round(price_24 * (21.0 / 24.0), 2)
-    except Exception as exc:
-        logger.warning("[global_ref] fetch failed: %s", exc)
-        return None
-
-
-def load_previous_prices(output_path: Path = DEFAULT_OUTPUT_PATH) -> Optional[Dict[str, float]]:
-    if not output_path.exists():
-        return None
-    try:
-        data = json.loads(output_path.read_text(encoding="utf-8"))
-        prices = data.get("prices")
-        if isinstance(prices, dict) and "21" in prices:
-            return prices
+        return json.loads(OUTPUT_PATH.read_text(encoding="utf-8"))
     except Exception:
         return None
-    return None
 
 
-def build_karat_prices(k21: float) -> Dict[str, float]:
-    k24 = k21 * (24.0 / 21.0)
-    return {
-        "24": round(k24, 2),
-        "22": round(k24 * (22.0 / 24.0), 2),
-        "21": round(k21, 2),
-        "18": round(k24 * (18.0 / 24.0), 2),
-        "14": round(k24 * (14.0 / 24.0), 2),
-        "gold_pound_8g_21": round(k21 * 8.0, 2),
-        "ounce_24_gram_equiv": round(k24 * GRAMS_PER_TROY_OZ, 2),
-    }
+async def main() -> None:
+    previous = _load_previous_prices()
 
+    q_bullion = fetch_goldbullioneg()
+    q_msa = fetch_msagold()
+    q_era, q_tg = await asyncio.gather(
+        _fetch_gold_era_async(),
+        _fetch_elamana_async(),
+    )
 
-def compute_index(results: List[QuoteResult], output_path: Path = DEFAULT_OUTPUT_PATH) -> dict:
-    valid = [r for r in results if r.ok and r.karat_21 is not None]
-    sources_ok = len(valid)
-    sources_total = len(results)
-    global_ref_21 = fetch_global_ref_21()
+    quotes = [q_bullion, q_msa, q_era, q_tg]
+    valid_vals = [q["karat_21"] for q in quotes if q["ok"] and isinstance(q["karat_21"], (int, float))]
+    sources_ok = len(valid_vals)
 
-    debug_quotes = [
-        {
-            "source": r.source,
-            "url": r.url,
-            "karat_21": r.karat_21,
-            "ok": r.ok,
-            "error": r.error,
-        }
-        for r in results
-    ]
-
-    values = [r.karat_21 for r in valid if r.karat_21 is not None]
-    final_21: Optional[float] = None
-    mode = "local_trimmed_mean"
-
-    if len(values) >= 3:
-        med = statistics.median(values)
-        inliers = [v for v in values if abs(v - med) / med <= OUTLIER_BAND_RATIO]
-        chosen = inliers if inliers else [med]
-        final_21 = round(statistics.mean(chosen), 2)
-    elif len(values) == 2:
-        a, b = values[0], values[1]
-        mid = (a + b) / 2.0
-        if abs(a - b) / mid <= MAX_PAIR_DIFF_RATIO:
-            final_21 = round(mid, 2)
-            mode = "local_pair_mean"
-        else:
-            logger.warning("Pair spread too wide: %.2f vs %.2f", a, b)
-    elif len(values) == 1:
-        live_val = values[0]
-        prev = load_previous_prices(output_path)
-        if prev is not None and abs(live_val - float(prev["21"])) / float(prev["21"]) > MAX_PAIR_DIFF_RATIO:
-            final_21 = round(live_val, 2)
-            mode = "single_source_live"
-        elif prev is None:
-            final_21 = round(live_val, 2)
-            mode = "single_source_live"
-
-    if final_21 is None:
-        prev = load_previous_prices(output_path)
-        if prev is not None:
-            prices = prev
-            final_21 = float(prev["21"])
-            mode = "cached_fallback"
-        elif global_ref_21 is not None:
-            prices = build_karat_prices(global_ref_21)
-            final_21 = global_ref_21
-            mode = "global_ref_fallback"
-        else:
-            raise RuntimeError("No reliable gold price obtained from sources or cache")
+    if valid_vals:
+        k21 = _compute_trimmed_mean([float(v) for v in valid_vals])
+        prices = _derive_karats(k21)
+        source_mode = "local_trimmed_mean" if sources_ok >= 2 else "single_source"
+    elif previous and isinstance(previous.get("prices"), dict) and previous["prices"].get("21"):
+        k21 = float(previous["prices"]["21"])
+        prices = previous["prices"]
+        source_mode = "cached_fallback"
     else:
-        prices = build_karat_prices(final_21)
+        k21 = 0.0
+        prices = _derive_karats(0.0)
+        source_mode = "no_data"
 
-    spread_pct = None
-    if global_ref_21 and global_ref_21 > 0:
-        spread_pct = round(((final_21 - global_ref_21) / global_ref_21) * 100.0, 2)
-
-    return {
+    payload = {
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "indicative_only": True,
-        "source_mode": mode,
+        "source_mode": source_mode,
         "sources_ok": sources_ok,
-        "sources_total": sources_total,
-        "global_ref_21": global_ref_21,
-        "spread_pct": spread_pct,
+        "sources_total": len(quotes),
+        "global_ref_21": None,
+        "spread_pct": None,
         "prices": prices,
-        "debug_quotes": debug_quotes,
+        "debug_quotes": quotes,
     }
 
-
-def run_bot(output_path: str = "prices.json", **kwargs) -> None:
-    target = Path(output_path)
-    results = [fetch_source(name, url) for name, url in SOURCES.items()]
-    results.append(fetch_elamana_telegram())
-    payload = compute_index(results, output_path=target)
-    target.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    logger.info(
-        "Wrote %s | mode=%s | ok=%d/%d | 21K=%.2f",
-        target,
-        payload["source_mode"],
-        payload["sources_ok"],
-        payload["sources_total"],
-        payload["prices"]["21"],
-    )
+    OUTPUT_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    logger.info("Wrote %s | mode=%s | ok=%d/%d | 21K=%.2f", OUTPUT_PATH, source_mode, sources_ok, len(quotes), k21)
 
 
 if __name__ == "__main__":
-    run_bot()
+    asyncio.run(main())
