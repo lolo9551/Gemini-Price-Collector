@@ -31,7 +31,9 @@ ELAMANA_TG_URL = "https://t.me/elamanaAm"
 ELAMANA_TG_ENTITY = "elamanaAm"
 
 OUTPUT_PATH = Path("prices.json")
-SHOT_PATH = Path("/tmp/gold_era.png")
+SHOT_PATH = Path("/tmp/gold_era_table.png")
+
+ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -40,10 +42,14 @@ logging.basicConfig(
 logger = logging.getLogger("gold_bot")
 
 
+def _normalize_digits(text: str) -> str:
+    return text.translate(ARABIC_DIGITS) if text else ""
+
+
 def _clean_num(raw: str) -> float | None:
     if not raw:
         return None
-    s = raw.replace(",", "").replace("٬", "").strip()
+    s = _normalize_digits(raw).replace(",", "").replace("٬", "").strip()
     try:
         return float(s)
     except ValueError:
@@ -53,10 +59,10 @@ def _clean_num(raw: str) -> float | None:
 def _extract_21k_from_text(text: str) -> float | None:
     if not text:
         return None
-    normalized = re.sub(r"\s+", " ", text)
+    normalized = re.sub(r"\s+", " ", _normalize_digits(text))
     patterns = [
-        r"(?:عيار\s*21|21\s*[kK]|21k|c21)[^\d]{0,40}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
-        r"(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)[^\n\r]{0,25}(?:عيار\s*21|21\s*[kK]|21k)",
+        r"(?:local\s*gold\s*21|عيار\s*21|21\s*[kK]|21k|c21)[^\d]{0,45}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
+        r"(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)[^\n\r]{0,30}(?:local\s*gold\s*21|عيار\s*21|21\s*[kK]|21k)",
     ]
     for pat in patterns:
         for m in re.finditer(pat, normalized, flags=re.IGNORECASE):
@@ -66,7 +72,7 @@ def _extract_21k_from_text(text: str) -> float | None:
     return None
 
 
-def _fetch_html(url: str, timeout: int = 20) -> str:
+def _fetch_html(url: str, timeout: int = 15) -> str:
     req = urllib.request.Request(
         url,
         headers={
@@ -92,9 +98,6 @@ def fetch_goldbullioneg() -> dict[str, Any]:
     try:
         html = _fetch_html(GOLDBULLION_URL)
         text = _strip_tags(html)
-        idx = text.find("21")
-        snippet = text[max(0, idx - 80) : idx + 140] if idx != -1 else text[:200]
-        logger.info("[goldbullioneg] snippet around 21: %s", snippet)
         val = _extract_21k_from_text(text)
         if val is not None:
             logger.info("[goldbullioneg] extracted 21K = %.2f from %s", val, GOLDBULLION_URL)
@@ -109,9 +112,6 @@ def fetch_msagold() -> dict[str, Any]:
     try:
         html = _fetch_html(MSAGOLD_URL)
         text = _strip_tags(html)
-        idx = text.find("21")
-        snippet = text[max(0, idx - 80) : idx + 140] if idx != -1 else text[:200]
-        logger.info("[msagold] snippet around 21: %s", snippet)
         val = _extract_21k_from_text(text)
         if val is not None:
             logger.info("[msagold] extracted 21K = %.2f from %s", val, MSAGOLD_URL)
@@ -122,24 +122,21 @@ def fetch_msagold() -> dict[str, Any]:
         return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": None, "ok": False, "error": str(exc)}
 
 
-def _ocr_image_variants(img_path: Path) -> str:
-    base = Image.open(img_path).convert("L")
-    w, h = base.size
-    upscaled = base.resize((min(w * 2, 4000), min(h * 2, 8000)), Image.Resampling.LANCZOS)
-    high_contrast = ImageEnhance.Contrast(ImageOps.autocontrast(upscaled)).enhance(1.8)
+def _ocr_table_fast(img_path: Path) -> str:
+    img = Image.open(img_path).convert("L")
+    w, h = img.size
+    if max(w, h) < 1600:
+        img = img.resize((w * 2, h * 2), Image.Resampling.LANCZOS)
+    img = ImageEnhance.Contrast(ImageOps.autocontrast(img)).enhance(1.6)
 
-    chunks: list[str] = []
-    for img in (upscaled, high_contrast):
-        for psm in ("--psm 6", "--psm 4", "--psm 11"):
-            for lang in ("eng+ara", "eng"):
-                try:
-                    txt = pytesseract.image_to_string(img, config=f"{psm} -l {lang}")
-                    if txt:
-                        chunks.append(txt)
-                    break
-                except Exception:
-                    continue
-    return "\n".join(chunks)
+    for lang in ("eng", "eng+ara"):
+        try:
+            txt = pytesseract.image_to_string(img, config=f"--psm 6 -l {lang}")
+            if _extract_21k_from_text(txt) is not None:
+                return txt
+        except Exception:
+            continue
+    return ""
 
 
 async def _fetch_gold_era_async() -> dict[str, Any]:
@@ -158,38 +155,54 @@ async def _fetch_gold_era_async() -> dict[str, Any]:
                 viewport={"width": 1366, "height": 900},
             )
             page = await context.new_page()
+            page.set_default_timeout(20000)
 
-            await page.goto(GOLD_ERA_URL, wait_until="domcontentloaded", timeout=45000)
+            await page.goto(GOLD_ERA_URL, wait_until="domcontentloaded", timeout=25000)
             try:
-                await page.wait_for_load_state("networkidle", timeout=20000)
+                await page.wait_for_selector("table", timeout=8000)
             except Exception:
                 pass
 
-            for _ in range(8):
-                body_text = await page.evaluate("() => document.body ? document.body.innerText : ''")
-                val = _extract_21k_from_text(body_text)
-                if val is not None:
-                    logger.info("[gold_era:rendered] extracted 21K = %.2f", val)
-                    await browser.close()
-                    return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
-                await page.evaluate("() => window.scrollBy(0, 600)")
-                await page.wait_for_timeout(1200)
-
-            await page.evaluate("() => window.scrollTo(0, 0)")
-            await page.wait_for_timeout(800)
-            SHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
-            await page.screenshot(path=str(SHOT_PATH), full_page=True)
-
-            ocr_text = _ocr_image_variants(SHOT_PATH)
-            val = _extract_21k_from_text(ocr_text)
-            await browser.close()
-
+            # 1) محاولة سريعة جداً من صفوف الجدول في DOM
+            rows_text = await page.evaluate(
+                """() => {
+                    const rows = Array.from(document.querySelectorAll('table tr'));
+                    return rows.map(r => (r.innerText || '').trim()).join('\\n');
+                }"""
+            )
+            val = _extract_21k_from_text(rows_text)
             if val is not None:
-                logger.info("[gold_era:ocr] extracted 21K = %.2f", val)
+                logger.info("[gold_era:dom_table] extracted 21K = %.2f", val)
+                await browser.close()
                 return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
 
-            logger.info("[gold_era] snippet around 21: NO_21 (len=%d)", len(ocr_text))
-            return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": "screenshot_ocr_no_21k"}
+            # 2) انتظار قصير ثم فحص innerText كامل
+            await page.wait_for_timeout(1500)
+            body_text = await page.evaluate("() => document.body ? document.body.innerText : ''")
+            val = _extract_21k_from_text(body_text)
+            if val is not None:
+                logger.info("[gold_era:rendered] extracted 21K = %.2f", val)
+                await browser.close()
+                return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
+
+            # 3) لقطة للجدول فقط (أو أول حاوية أسعار) + OCR سريع
+            SHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
+            table_loc = page.locator("table").first
+            if await table_loc.count() > 0:
+                await table_loc.scroll_into_view_if_needed()
+                await table_loc.screenshot(path=str(SHOT_PATH))
+            else:
+                await page.screenshot(path=str(SHOT_PATH), full_page=False)
+
+            await browser.close()
+
+            ocr_text = await asyncio.to_thread(_ocr_table_fast, SHOT_PATH)
+            val = _extract_21k_from_text(ocr_text)
+            if val is not None:
+                logger.info("[gold_era:table_ocr] extracted 21K = %.2f", val)
+                return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
+
+            return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": "table_ocr_no_21k"}
     except Exception as exc:
         logger.warning("[gold_era] error: %s", exc)
         return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": str(exc)}
@@ -216,9 +229,9 @@ async def _fetch_elamana_async() -> dict[str, Any]:
             if not await client.is_user_authorized():
                 return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": None, "ok": False, "error": "session_unauthorized"}
 
-            messages = await client.get_messages(ELAMANA_TG_ENTITY, limit=15)
+            messages = await client.get_messages(ELAMANA_TG_ENTITY, limit=20)
             for msg in messages:
-                txt = getattr(msg, "message", None) or ""
+                txt = getattr(msg, "message", None) or getattr(msg, "raw_text", None) or ""
                 val = _extract_21k_from_text(txt)
                 if val is not None:
                     logger.info("[elamana_telegram] extracted 21K = %.2f", val)
@@ -271,9 +284,20 @@ async def main() -> None:
 
     q_bullion = fetch_goldbullioneg()
     q_msa = fetch_msagold()
-    q_era, q_tg = await asyncio.gather(
-        _fetch_gold_era_async(),
-        _fetch_elamana_async(),
+
+    era_task = asyncio.wait_for(_fetch_gold_era_async(), timeout=35)
+    tg_task = asyncio.wait_for(_fetch_elamana_async(), timeout=25)
+    results = await asyncio.gather(era_task, tg_task, return_exceptions=True)
+
+    q_era = (
+        results[0]
+        if isinstance(results[0], dict)
+        else {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": str(results[0])}
+    )
+    q_tg = (
+        results[1]
+        if isinstance(results[1], dict)
+        else {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": None, "ok": False, "error": str(results[1])}
     )
 
     quotes = [q_bullion, q_msa, q_era, q_tg]
