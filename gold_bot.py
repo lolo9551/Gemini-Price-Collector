@@ -32,6 +32,7 @@ ELAMANA_TG_ENTITY = "elamanaAm"
 
 OUTPUT_PATH = Path("prices.json")
 SHOT_PATH = Path("/tmp/gold_era_table.png")
+TG_SHOT_PATH = Path("/tmp/elamana_tg.jpg")
 
 ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 
@@ -63,6 +64,14 @@ def _strip_contact_noise(text: str) -> str:
     return cleaned
 
 
+def _is_ad_only_message(text: str) -> bool:
+    norm = _normalize_digits(text).lower()
+    has_price_signal = any(k in norm for k in ("البيع", "الشراء", "عيار", "sell", "buy", "21k", "24k"))
+    if has_price_signal:
+        return False
+    return "view group" in norm or "مجوهرات الأمانة" in norm
+
+
 def _extract_21k_from_segment(segment: str) -> float | None:
     if not segment:
         return None
@@ -72,8 +81,8 @@ def _extract_21k_from_segment(segment: str) -> float | None:
 
     # 1) صيغ البيع / sell لعيار 21 (المعيار الموحّد)
     sell_patterns = [
-        rf"(?:البيع|بيع|sell)\s*[:：]?\s*(?:local\s*gold\s*)?عيار\s*21[^\d]{{0,18}}(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}",
-        rf"(?:local\s*gold\s*)?عيار\s*21[^\d]{{0,18}}(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}",
+        rf"(?:البيع|بيع|sell)\s*[:：]?\s*(?:local\s*gold\s*)?عيار\s*21[^\d]{{0,24}}(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}",
+        rf"(?:local\s*gold\s*)?عيار\s*21[^\d]{{0,24}}(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}",
         rf"(?:local\s*gold\s*21|21\s*[kK]|21k|c21)[^\d]{{0,45}}(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}",
         rf"(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}[^\n\r]{{0,25}}(?:local\s*gold\s*21|عيار\s*21|21\s*[kK]|21k)",
     ]
@@ -85,7 +94,7 @@ def _extract_21k_from_segment(segment: str) -> float | None:
 
     # 2) بديل الشراء / buy لعيار 21 إذا لم يتوفر سعر بيع صريح
     buy_patterns = [
-        rf"(?:الشراء|شراء|buy)\s*[:：]?\s*(?:local\s*gold\s*)?عيار\s*21[^\d]{{0,18}}(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}",
+        rf"(?:الشراء|شراء|buy)\s*[:：]?\s*(?:local\s*gold\s*)?عيار\s*21[^\d]{{0,24}}(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}",
     ]
     for pat in buy_patterns:
         for m in re.finditer(pat, s, flags=re.IGNORECASE):
@@ -95,7 +104,7 @@ def _extract_21k_from_segment(segment: str) -> float | None:
 
     # 3) احتياطي أخير: اشتقاق عيار 21 من عيار 24 إذا لم يرد 21 صراحة
     k24_patterns = [
-        rf"(?:البيع|بيع|sell|الشراء|شراء|buy)?\s*[:：]?\s*(?:local\s*gold\s*)?(?:عيار\s*24|24\s*[kK]|24k)[^\d]{{0,25}}(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}",
+        rf"(?:البيع|بيع|sell|الشراء|شراء|buy)?\s*[:：]?\s*(?:local\s*gold\s*)?(?:عيار\s*24|24\s*[kK]|24k)[^\d]{{0,28}}(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}",
     ]
     for pat in k24_patterns:
         for m in re.finditer(pat, s, flags=re.IGNORECASE):
@@ -107,12 +116,11 @@ def _extract_21k_from_segment(segment: str) -> float | None:
 
 
 def _extract_21k_from_text(text: str) -> float | None:
-    if not text:
+    if not text or _is_ad_only_message(text):
         return None
 
     cleaned_text = _strip_contact_noise(text)
 
-    # فحص سطري أولاً لتجنب تداخل الأسطر
     for line in cleaned_text.splitlines():
         norm_line = _normalize_digits(line)
         if any(k in norm_line.lower() for k in ("21", "24", "عيار", "sell", "buy", "egp", "جنيه")):
@@ -120,7 +128,6 @@ def _extract_21k_from_text(text: str) -> float | None:
             if val is not None:
                 return val
 
-    # فحص النص المدمج كمسار احتياطي
     return _extract_21k_from_segment(cleaned_text)
 
 
@@ -181,7 +188,7 @@ def _ocr_table_fast(img_path: Path) -> str:
         img = img.resize((w * 2, h * 2), Image.Resampling.LANCZOS)
     img = ImageEnhance.Contrast(ImageOps.autocontrast(img)).enhance(1.6)
 
-    for lang in ("eng", "eng+ara"):
+    for lang in ("eng+ara", "eng"):
         try:
             txt = pytesseract.image_to_string(img, config=f"--psm 6 -l {lang}")
             if _extract_21k_from_text(txt) is not None:
@@ -262,15 +269,15 @@ def _message_score(txt: str) -> int:
     low = cleaned.lower()
     score = 0
     if "الأسعار" in cleaned or "اسعار" in cleaned:
-        score += 3
-    if "البيع" in cleaned or "بيع" in cleaned or "sell" in low:
         score += 4
+    if "البيع" in cleaned or "بيع" in cleaned or "sell" in low:
+        score += 5
     if "الشراء" in cleaned or "شراء" in cleaned or "buy" in low:
         score += 3
     if "عيار" in cleaned:
         score += 3
     if "21" in cleaned:
-        score += 4
+        score += 5
     if "24" in cleaned:
         score += 2
     if "جنيه" in cleaned or "egp" in low:
@@ -299,8 +306,13 @@ async def _fetch_elamana_async() -> dict[str, Any]:
             if not await client.is_user_authorized():
                 return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": None, "ok": False, "error": "session_unauthorized"}
 
-            messages = await client.get_messages(ELAMANA_TG_ENTITY, limit=40)
-            candidates: list[tuple[float, float]] = []
+            entity = await client.get_entity(ELAMANA_TG_ENTITY)
+            messages = await client.get_messages(entity, limit=60)
+
+            candidates: list[tuple[float, int, float]] = []
+            photo_msgs = []
+            text_msgs_count = 0
+
             for idx, msg in enumerate(messages):
                 txt = (
                     getattr(msg, "message", None)
@@ -308,20 +320,38 @@ async def _fetch_elamana_async() -> dict[str, Any]:
                     or getattr(msg, "text", None)
                     or ""
                 )
+                if txt.strip():
+                    text_msgs_count += 1
                 val = _extract_21k_from_text(txt)
                 if val is not None:
                     sig_score = _message_score(txt)
-                    # أولوية قوية للرسائل الأحدث (idx=0 الأحدث) مع مراعاة قوة إشارات التسعير
-                    recency_bonus = max(0.0, 20.0 - (idx * 0.6))
-                    total_score = sig_score * 2.0 + recency_bonus
-                    candidates.append((total_score, val))
+                    msg_id = int(getattr(msg, "id", 0) or 0)
+                    recency_bonus = max(0.0, 25.0 - (idx * 0.4))
+                    total_score = sig_score * 2.5 + recency_bonus
+                    candidates.append((total_score, msg_id, val))
+                elif getattr(msg, "photo", None) is not None and len(photo_msgs) < 3:
+                    photo_msgs.append((idx, msg))
 
             if candidates:
-                candidates.sort(key=lambda item: item[0], reverse=True)
-                best_val = candidates[0][1]
-                logger.info("[elamana_telegram] extracted 21K = %.2f", best_val)
+                candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+                best_val = candidates[0][2]
+                logger.info("[elamana_telegram] extracted 21K = %.2f (text_msgs=%d)", best_val, text_msgs_count)
                 return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": best_val, "ok": True, "error": None}
 
+            TG_SHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
+            for idx, msg in photo_msgs:
+                try:
+                    downloaded = await client.download_media(msg, file=str(TG_SHOT_PATH))
+                    if downloaded:
+                        ocr_txt = await asyncio.to_thread(_ocr_table_fast, Path(downloaded))
+                        val = _extract_21k_from_text(ocr_txt)
+                        if val is not None:
+                            logger.info("[elamana_telegram:ocr] extracted 21K = %.2f (idx=%d)", val, idx)
+                            return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": val, "ok": True, "error": None}
+                except Exception:
+                    continue
+
+            logger.info("[elamana_telegram] no_21k (msgs=%d, text_msgs=%d, photos=%d)", len(messages), text_msgs_count, len(photo_msgs))
             return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": None, "ok": False, "error": "karat_21_not_found_in_tg"}
         finally:
             await client.disconnect()
@@ -371,7 +401,7 @@ async def main() -> None:
     q_msa = fetch_msagold()
 
     era_task = asyncio.wait_for(_fetch_gold_era_async(), timeout=35)
-    tg_task = asyncio.wait_for(_fetch_elamana_async(), timeout=25)
+    tg_task = asyncio.wait_for(_fetch_elamana_async(), timeout=30)
     results = await asyncio.gather(era_task, tg_task, return_exceptions=True)
 
     q_era = (
