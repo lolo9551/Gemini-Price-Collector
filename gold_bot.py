@@ -7,8 +7,9 @@ import statistics
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlparse
+from xml.etree import ElementTree
 
 import requests
 from bs4 import BeautifulSoup
@@ -25,13 +26,15 @@ HEADERS = {
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/124.0.0.0 Safari/537.36"
     ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8",
     "Accept-Language": "ar,en-US;q=0.9,en;q=0.8",
+    "Cache-Control": "no-cache",
 }
 
 SOURCES: Dict[str, str] = {
     "goldbullioneg": "https://goldbullioneg.com/",
     "msagold": "https://msagold.com/",
-    "gold_era": "https://gold-era.eg/",
+    "gold_era": "https://gold-era.eg/gold-price/",
 }
 
 COMMON_PRICE_PATHS = [
@@ -39,47 +42,15 @@ COMMON_PRICE_PATHS = [
     "/gold-prices/",
     "/prices/",
     "/gold/",
-    "/اسعار-الذهب/",
-    "/سعر-الذهب/",
+    "/wp-json/wp/v2/pages",
 ]
-
-PRICE_LINK_KEYWORDS = (
-    "gold-price",
-    "gold-prices",
-    "gold_price",
-    "prices",
-    "price",
-    "rates",
-    "gold",
-    "ذهب",
-    "اسعار",
-    "سعر",
-)
-
-SKIP_LINK_KEYWORDS = (
-    "cart",
-    "checkout",
-    "account",
-    "login",
-    "register",
-    "privacy",
-    "terms",
-    "about",
-    "contact",
-    "blog",
-    "news",
-    "product",
-    "shop",
-    "wp-json",
-    "feed",
-)
 
 ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 GRAMS_PER_TROY_OZ = 31.1034768
 DEFAULT_OUTPUT_PATH = Path("prices.json")
-MAX_PAIR_DIFF_RATIO = 0.05  # 5% max allowed gap when only 2 sources succeed
-OUTLIER_BAND_RATIO = 0.04   # 4% band around median for 3+ sources
-MAX_DISCOVERED_PAGES = 4
+MAX_PAIR_DIFF_RATIO = 0.05
+OUTLIER_BAND_RATIO = 0.04
+DEBUG_SNIPPETS = os.getenv("DEBUG_SNIPPETS", "1").strip().lower() in {"1", "true", "yes"}
 
 
 @dataclass
@@ -96,7 +67,21 @@ def normalize_text(raw: str) -> str:
     return " ".join(cleaned.split())
 
 
+def is_valid_21k(val: float) -> bool:
+    return 2000.0 <= val <= 15000.0
+
+
+def extract_price_in_range(text: str, low: float = 2000.0, high: float = 15000.0) -> Optional[float]:
+    for match in re.finditer(r"\d{4,5}(?:\.\d+)?", text):
+        val = float(match.group(0))
+        if low <= val <= high:
+            return val
+    return None
+
+
 def debug_snippets(html: str, name: str) -> None:
+    if not DEBUG_SNIPPETS:
+        return
     soup = BeautifulSoup(html, "html.parser")
     text = normalize_text(soup.get_text(" ", strip=True))
     idx = text.find("21")
@@ -106,14 +91,6 @@ def debug_snippets(html: str, name: str) -> None:
     start = max(0, idx - 90)
     end = min(len(text), idx + 150)
     logger.info("[%s] snippet around 21: %s", name, text[start:end])
-
-
-def extract_price_in_range(text: str, low: float = 2000.0, high: float = 15000.0) -> Optional[float]:
-    for match in re.finditer(r"\d{4,5}(?:\.\d+)?", text):
-        val = float(match.group(0))
-        if low <= val <= high:
-            return val
-    return None
 
 
 def parse_msagold(html: str) -> Optional[float]:
@@ -138,7 +115,7 @@ def parse_msagold(html: str) -> Optional[float]:
     for pat in patterns:
         for match in re.finditer(pat, text):
             val = float(match.group(1))
-            if 2000.0 <= val <= 15000.0:
+            if is_valid_21k(val):
                 return val
     return None
 
@@ -170,88 +147,206 @@ def parse_table_or_text_21k(html: str) -> Optional[float]:
     for pat in patterns:
         for match in re.finditer(pat, text, flags=re.IGNORECASE):
             val = float(match.group(1))
-            if 2000.0 <= val <= 15000.0:
+            if is_valid_21k(val):
                 return val
     return None
+
+
+def _search_json_for_21k(obj: Any, hint: str = "") -> Optional[float]:
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            k_norm = str(k).lower()
+            next_hint = f"{hint}.{k_norm}"
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                if any(tok in next_hint for tok in ("21", "k21", "karat_21", "local_21", "gold21")) and is_valid_21k(float(v)):
+                    return float(v)
+            if isinstance(v, str):
+                v_clean = v.replace(",", "").strip()
+                if any(tok in next_hint for tok in ("21", "k21", "karat_21", "local_21", "gold21")):
+                    val = extract_price_in_range(v_clean)
+                    if val is not None:
+                        return val
+            found = _search_json_for_21k(v, next_hint)
+            if found is not None:
+                return found
+    elif isinstance(obj, list):
+        for item in obj:
+            found = _search_json_for_21k(item, hint)
+            if found is not None:
+                return found
+    return None
+
+
+def parse_embedded_json_21k(html: str) -> Optional[float]:
+    soup = BeautifulSoup(html, "html.parser")
+
+    # 1) Script tags with JSON payloads (LD+JSON, Next/Nuxt, app state)
+    for script in soup.select("script"):
+        script_type = (script.get("type") or "").lower()
+        script_id = (script.get("id") or "").lower()
+        raw = (script.string or script.text or "").strip()
+        if not raw:
+            continue
+        if "json" in script_type or any(tok in script_id for tok in ("next", "nuxt", "state", "data")):
+            try:
+                parsed = json.loads(raw)
+                val = _search_json_for_21k(parsed, script_id or script_type)
+                if val is not None:
+                    return val
+            except Exception:
+                pass
+
+        # Regex scan inside inline JS for 21k / local gold 21 objects
+        for pat in (
+            r'["\']?(?:local_?gold_?21|karat_?21|gold_?21|k21|21k)["\']?\s*[:=]\s*["\']?(\d{4,5}(?:\.\d+)?)',
+            r'21\s*(?:karat|k|عيار)[^}\n]{0,80}?(?:sell|price|buy|بيع)[^:\d]{0,15}(\d{4,5}(?:\.\d+)?)',
+        ):
+            m = re.search(pat, raw, flags=re.IGNORECASE)
+            if m:
+                val = float(m.group(1))
+                if is_valid_21k(val):
+                    return val
+
+    # 2) Data attributes on DOM elements
+    for el in soup.find_all(True):
+        for attr, val in el.attrs.items():
+            if not attr.startswith("data-"):
+                continue
+            attr_l = attr.lower()
+            if "21" in attr_l or "price" in attr_l or "gold" in attr_l:
+                num = extract_price_in_range(str(val))
+                if num is not None and ("21" in attr_l or "karat" in attr_l):
+                    return num
+
+    return None
+
+
+def _discover_api_endpoints(session: requests.Session, base_url: str, html: str) -> List[str]:
+    parsed = urlparse(base_url)
+    root = f"{parsed.scheme}://{parsed.netloc}"
+    candidates: List[str] = []
+    seen = set()
+
+    def add_url(u: str) -> None:
+        clean = u.split("#", 1)[0].strip()
+        if clean and clean.lower() not in seen:
+            seen.add(clean.lower())
+            candidates.append(clean)
+
+    for path in COMMON_PRICE_PATHS:
+        add_url(urljoin(root + "/", path.lstrip("/")))
+
+    # Check sitemap.xml for price/gold URLs
+    try:
+        sm_resp = session.get(urljoin(root, "/sitemap.xml"), timeout=10)
+        if sm_resp.ok and "<urlset" in sm_resp.text:
+            root_xml = ElementTree.fromstring(sm_resp.text)
+            for loc in root_xml.iter():
+                if loc.tag.endswith("loc") and loc.text:
+                    loc_l = loc.text.lower()
+                    if any(k in loc_l for k in ("price", "gold", "rate", "karat")):
+                        add_url(loc.text)
+    except Exception:
+        pass
+
+    # Inspect JS bundles referenced on page for API routes
+    soup = BeautifulSoup(html, "html.parser")
+    script_urls = []
+    for s in soup.select("script[src]"):
+        src = urljoin(base_url, s["src"])
+        if urlparse(src).netloc == parsed.netloc:
+            script_urls.append(src)
+
+    for js_url in script_urls[:6]:
+        try:
+            js_resp = session.get(js_url, timeout=12)
+            if not js_resp.ok:
+                continue
+            for m in re.finditer(r"""["']((?:/|https?://[^"']+)(?:api|wp-json|gold|price|rate)[^"']{0,80})["']""", js_resp.text, re.I):
+                route = m.group(1)
+                if route.startswith("http"):
+                    if urlparse(route).netloc == parsed.netloc:
+                        add_url(route)
+                else:
+                    add_url(urljoin(root + "/", route.lstrip("/")))
+        except Exception:
+            continue
+
+    return candidates[:14]
+
+
+def try_gold_era_alternative(session: requests.Session, url: str) -> Tuple[Optional[float], str]:
+    try:
+        resp = session.get(url, timeout=20, allow_redirects=True)
+        html = resp.text
+        debug_snippets(html, "gold_era")
+
+        # Attempt 1: embedded JSON / DOM attributes
+        price = parse_embedded_json_21k(html)
+        if price is not None:
+            return price, resp.url
+
+        # Attempt 2: standard table/text parser on final URL
+        price = parse_table_or_text_21k(html)
+        if price is not None:
+            return price, resp.url
+
+        # Attempt 3: API / sitemap / JS bundle discovery
+        for endpoint in _discover_api_endpoints(session, resp.url, html):
+            try:
+                ep_resp = session.get(
+                    endpoint,
+                    headers={**HEADERS, "Referer": resp.url, "X-Requested-With": "XMLHttpRequest"},
+                    timeout=12,
+                )
+                if not ep_resp.ok:
+                    continue
+                ctype = (ep_resp.headers.get("Content-Type") or "").lower()
+                if "json" in ctype or ep_resp.text.lstrip().startswith(("{", "[")):
+                    payload = ep_resp.json()
+                    val = _search_json_for_21k(payload, endpoint)
+                    if val is not None:
+                        return val, endpoint
+                else:
+                    val = parse_embedded_json_21k(ep_resp.text) or parse_table_or_text_21k(ep_resp.text)
+                    if val is not None:
+                        return val, endpoint
+            except Exception:
+                continue
+
+        return None, resp.url
+    except Exception as exc:
+        logger.warning("[gold_era] alternative fetch error: %s", exc)
+        return None, url
 
 
 ADAPTERS: Dict[str, Callable[[str], Optional[float]]] = {
     "goldbullioneg": parse_table_or_text_21k,
     "msagold": parse_msagold,
-    "gold_era": parse_table_or_text_21k,
 }
 
 
-def _candidate_subpages(base_url: str, html: str) -> List[str]:
-    base_parsed = urlparse(base_url)
-    base_root = f"{base_parsed.scheme}://{base_parsed.netloc}"
-    scored: List[Tuple[int, str]] = []
-    seen = {base_url.rstrip("/").lower()}
-
-    for path in COMMON_PRICE_PATHS:
-        full = urljoin(base_root + "/", path.lstrip("/"))
-        norm = full.rstrip("/").lower()
-        if norm not in seen:
-            seen.add(norm)
-            scored.append((1, full))
-
-    soup = BeautifulSoup(html, "html.parser")
-    for anchor in soup.select("a[href]"):
-        href = (anchor.get("href") or "").strip()
-        if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
-            continue
-        full = urljoin(base_url, href).split("#", 1)[0]
-        parsed = urlparse(full)
-        if parsed.netloc.lower() != base_parsed.netloc.lower():
-            continue
-        if re.search(r"\.(?:jpg|jpeg|png|webp|gif|svg|pdf|zip|css|js)$", parsed.path, re.I):
-            continue
-
-        norm = full.rstrip("/").lower()
-        if norm in seen:
-            continue
-        seen.add(norm)
-
-        haystack = f"{parsed.path} {anchor.get_text(' ', strip=True)}".lower()
-        if any(bad in haystack for bad in SKIP_LINK_KEYWORDS):
-            continue
-
-        score = sum(2 for kw in PRICE_LINK_KEYWORDS if kw in haystack)
-        if score > 0:
-            scored.append((score, full))
-
-    scored.sort(key=lambda item: (-item[0], item[1]))
-    return [url for _, url in scored[:MAX_DISCOVERED_PAGES]]
-
-
-def _fetch_html(url: str) -> str:
-    resp = requests.get(url, headers=HEADERS, timeout=20)
-    resp.raise_for_status()
-    return resp.text
-
-
 def fetch_source(name: str, url: str) -> QuoteResult:
+    session = requests.Session()
+    session.headers.update(HEADERS)
+
+    if name == "gold_era":
+        price, used_url = try_gold_era_alternative(session, url)
+        if price is not None:
+            logger.info("[gold_era] extracted 21K = %.2f from %s", price, used_url)
+            return QuoteResult(name, used_url, price, True, None)
+        return QuoteResult(name, used_url, None, False, "js_or_waf_blocked_no_api_found")
+
     parser = ADAPTERS[name]
     try:
-        html = _fetch_html(url)
-        debug_snippets(html, name)
-        price = parser(html)
-        if price is not None:
-            logger.info("[%s] extracted 21K = %.2f from %s", name, price, url)
-            return QuoteResult(name, url, price, True, None)
-
-        for candidate_url in _candidate_subpages(url, html):
-            try:
-                sub_html = _fetch_html(candidate_url)
-                sub_price = parser(sub_html)
-                if sub_price is not None:
-                    debug_snippets(sub_html, f"{name}:sub")
-                    logger.info("[%s] discovered 21K = %.2f from %s", name, sub_price, candidate_url)
-                    return QuoteResult(name, candidate_url, sub_price, True, None)
-            except Exception:
-                continue
-
-        return QuoteResult(name, url, None, False, "karat_21_not_found_in_html")
+        resp = session.get(url, timeout=20, allow_redirects=True)
+        resp.raise_for_status()
+        debug_snippets(resp.text, name)
+        price = parser(resp.text)
+        if price is None:
+            return QuoteResult(name, resp.url, None, False, "karat_21_not_found_in_html")
+        logger.info("[%s] extracted 21K = %.2f from %s", name, price, resp.url)
+        return QuoteResult(name, resp.url, price, True, None)
     except Exception as exc:
         logger.warning("[%s] fetch error: %s", name, exc)
         return QuoteResult(name, url, None, False, str(exc)[:140])
@@ -279,12 +374,12 @@ async def _fetch_elamana_async() -> Optional[float]:
             match = re.search(r"البيع\s*:?\s*عيار\s*21[^\d]*(\d{4,5}(?:\.\d+)?)", text)
             if match:
                 val = float(match.group(1))
-                if 2000.0 <= val <= 15000.0:
+                if is_valid_21k(val):
                     return val
             fallback = re.search(r"عيار\s*21[^\d]*(\d{4,5}(?:\.\d+)?)", text)
             if fallback:
                 val = float(fallback.group(1))
-                if 2000.0 <= val <= 15000.0:
+                if is_valid_21k(val):
                     return val
     return None
 
