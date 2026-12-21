@@ -118,6 +118,25 @@ SHOT_PATH = Path("/tmp/gold_era_table.png")
 MAX_CACHE_AGE_HOURS = 48.0
 TG_CONCURRENCY_LIMIT = 2
 GLOBAL_BAND_TOL = 0.07
+MAX_QUOTE_AGE_HOURS_DEFAULT = 24.0
+MAX_QUOTE_AGE_HOURS_BY_SOURCE: dict[str, float] = {
+    "goldbullioneg": 12.0,
+    "msagold": 12.0,
+    "gold_era": 12.0,
+    "golden_circle": 12.0,
+    "edahab": 12.0,
+    "elamana_telegram": 24.0,
+    "omar_reda_telegram": 24.0,
+    "younan_telegram": 24.0,
+    "mahmoud_heaba_telegram": 24.0,
+    "elsaadany_telegram": 24.0,
+    "selema_gold_telegram": 24.0,
+    "mahmoud_tawfik_elsaigh_telegram": 24.0,
+    "liali_jewellery_telegram": 24.0,
+    "simon_gold_telegram": 24.0,
+}
+FRESHNESS_HALF_LIFE_HOURS = 6.0
+MIN_FRESHNESS_WEIGHT = 0.25
 ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 
 logging.basicConfig(
@@ -1202,7 +1221,7 @@ async def _fetch_telegram_channel_async(
                 msg_id = int(getattr(msg, "id", 0) or 0)
                 recency_bonus = max(0.0, 25.0 - (idx * 0.4))
                 total_score = sig_score * 2.5 + recency_bonus
-                candidates.append((total_score, msg_id, val, origin))
+                candidates.append((total_score, msg_id, val, origin, _extract_msg_timestamp_iso(msg)))
             elif getattr(msg, "photo", None) is not None and len(photo_msgs) < 7:
                 photo_msgs.append((idx, msg))
 
@@ -1225,11 +1244,11 @@ async def _fetch_telegram_channel_async(
                     sig_score = _message_score(txt, val)
                     msg_id = int(getattr(msg, "id", 0) or 0)
                     recency_bonus = max(0.0, 25.0 - (idx * 0.4))
-                    candidates.append((sig_score * 2.5 + recency_bonus, msg_id, val, origin))
+                    candidates.append((sig_score * 2.5 + recency_bonus, msg_id, val, origin, _extract_msg_timestamp_iso(msg)))
 
         if candidates:
             candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
-            best_score, best_msg_id, best_val, best_origin = candidates[0]
+            best_score, best_msg_id, best_val, best_origin, best_msg_ts = candidates[0]
             logger.info(
                 "[%s] extracted 21K = %.2f (msg_id=%d, score=%.1f, origin=%s, text_msgs=%d)",
                 cfg.name,
@@ -1247,6 +1266,7 @@ async def _fetch_telegram_channel_async(
                 "karat_21": best_val,
                 "tg_extract_origin": best_origin,
                 "tg_price_side": "higher_of_pair",
+                "price_updated_at": best_msg_ts,
                 "ok": True,
                 "error": None,
             }
@@ -1319,6 +1339,7 @@ async def _fetch_telegram_channel_async(
                                 "karat_21": val,
                                 "tg_extract_origin": origin,
                                 "tg_price_side": "higher_of_pair",
+                                "price_updated_at": _extract_msg_timestamp_iso(msg),
                                 "ok": True,
                                 "error": None,
                             }
@@ -1476,6 +1497,115 @@ async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> li
             }
             for cfg in TELEGRAM_SOURCES
         ]
+
+
+
+def _parse_iso_utc(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def _extract_msg_timestamp_iso(msg: Any) -> str | None:
+    dt = getattr(msg, "date", None)
+    if isinstance(dt, datetime):
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).isoformat()
+    return None
+
+
+def _extract_http_last_modified_iso(headers: dict[str, str] | None) -> str | None:
+    if not headers:
+        return None
+    for k in ("Last-Modified", "Date"):
+        val = headers.get(k)
+        if val:
+            try:
+                from email.utils import parsedate_to_datetime
+                dt = parsedate_to_datetime(val)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return dt.astimezone(timezone.utc).isoformat()
+            except Exception:
+                continue
+    return None
+
+
+def _compute_freshness_metadata(
+    source_name: str,
+    price_updated_at: str | None,
+    now_utc: datetime,
+    previous_quote: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    max_age_h = MAX_QUOTE_AGE_HOURS_BY_SOURCE.get(source_name, MAX_QUOTE_AGE_HOURS_DEFAULT)
+    dt = _parse_iso_utc(price_updated_at)
+    if dt is None:
+        prev_val = previous_quote.get("karat_21") if isinstance(previous_quote, dict) else None
+        prev_ts = previous_quote.get("price_updated_at") if isinstance(previous_quote, dict) else None
+        prev_dt = _parse_iso_utc(prev_ts)
+        if prev_dt is not None:
+            age_h = max(0.0, (now_utc - prev_dt).total_seconds() / 3600.0)
+            return {
+                "price_updated_at": prev_dt.isoformat(),
+                "price_age_hours": round(age_h, 2),
+                "freshness_status": "stale_carried" if age_h > max_age_h else "carried",
+                "is_too_old": age_h > max_age_h,
+                "max_age_hours": max_age_h,
+                "freshness_weight": round(max(MIN_FRESHNESS_WEIGHT, 0.5 ** (age_h / FRESHNESS_HALF_LIFE_HOURS)), 4),
+                "timestamp_source": "previous_cache_fallback",
+                "prev_karat_21": prev_val,
+            }
+        return {
+            "price_updated_at": now_utc.isoformat(),
+            "price_age_hours": 0.0,
+            "freshness_status": "fetched_now_unverified",
+            "is_too_old": False,
+            "max_age_hours": max_age_h,
+            "freshness_weight": 0.85,
+            "timestamp_source": "fetch_time_fallback",
+        }
+
+    age_h = max(0.0, (now_utc - dt).total_seconds() / 3600.0)
+    is_too_old = age_h > max_age_h
+    if age_h <= 1.0:
+        status = "fresh"
+    elif age_h <= 6.0:
+        status = "recent"
+    elif not is_too_old:
+        status = "aging"
+    else:
+        status = "too_old"
+
+    weight = 0.0 if is_too_old else max(MIN_FRESHNESS_WEIGHT, 0.5 ** (age_h / FRESHNESS_HALF_LIFE_HOURS))
+    return {
+        "price_updated_at": dt.isoformat(),
+        "price_age_hours": round(age_h, 2),
+        "freshness_status": status,
+        "is_too_old": is_too_old,
+        "max_age_hours": max_age_h,
+        "freshness_weight": round(weight, 4),
+        "timestamp_source": "source_timestamp",
+    }
+
+
+def _compute_weighted_trimmed_mean(items: list[tuple[float, float]]) -> float:
+    """Weighted mean with outer-trimming when >= 3 items are present."""
+    if not items:
+        return 0.0
+    ordered = sorted(items, key=lambda x: x[0])
+    if len(ordered) >= 3:
+        ordered = ordered[1:-1]
+    total_w = sum(w for _, w in ordered)
+    if total_w <= 0:
+        return round(statistics.mean(v for v, _ in ordered), 2)
+    return round(sum(v * w for v, w in ordered) / total_w, 2)
 
 
 def _compute_trimmed_mean(values: list[float]) -> float:
@@ -1642,18 +1772,60 @@ async def main(output_path: str | Path | None = None) -> None:
         else:
             normalized_tg_quotes.append(q_tg)
 
-    quotes = [*web_quotes, *normalized_tg_quotes]
-    valid_vals = [
-        float(q["karat_21"])
-        for q in quotes
-        if q.get("ok") and isinstance(q.get("karat_21"), (int, float))
-    ]
+    now_utc = datetime.now(timezone.utc)
+    prev_by_source: dict[str, dict[str, Any]] = {}
+    if isinstance(previous, dict) and isinstance(previous.get("debug_quotes"), list):
+        for pq in previous["debug_quotes"]:
+            if isinstance(pq, dict) and isinstance(pq.get("source"), str):
+                prev_by_source[pq["source"]] = pq
+
+    raw_quotes = [*web_quotes, *normalized_tg_quotes]
+    quotes: list[dict[str, Any]] = []
+    weighted_items: list[tuple[float, float]] = []
+    excluded_stale_sources: list[str] = []
+    freshness_table: list[dict[str, Any]] = []
+
+    for q in raw_quotes:
+        src_name = str(q.get("source") or "unknown")
+        fresh_meta = _compute_freshness_metadata(
+            source_name=src_name,
+            price_updated_at=q.get("price_updated_at"),
+            now_utc=now_utc,
+            previous_quote=prev_by_source.get(src_name),
+        )
+        q_ok = bool(q.get("ok")) and isinstance(q.get("karat_21"), (int, float))
+        excluded_for_age = bool(q_ok and fresh_meta["is_too_old"])
+        if excluded_for_age:
+            excluded_stale_sources.append(src_name)
+        enriched = {
+            **q,
+            **fresh_meta,
+            "excluded_due_to_age": excluded_for_age,
+            "effective_weight": fresh_meta["freshness_weight"] if (q_ok and not excluded_for_age) else 0.0,
+        }
+        quotes.append(enriched)
+        freshness_table.append({
+            "source": src_name,
+            "ok": q_ok,
+            "excluded_due_to_age": excluded_for_age,
+            "karat_21": q.get("karat_21"),
+            "price_updated_at": fresh_meta["price_updated_at"],
+            "price_age_hours": fresh_meta["price_age_hours"],
+            "max_age_hours": fresh_meta["max_age_hours"],
+            "freshness_status": fresh_meta["freshness_status"],
+            "freshness_weight": fresh_meta["freshness_weight"],
+            "timestamp_source": fresh_meta["timestamp_source"],
+        })
+        if q_ok and not excluded_for_age:
+            weighted_items.append((float(q["karat_21"]), float(fresh_meta["freshness_weight"])))
+
+    valid_vals = [v for v, _ in weighted_items]
     sources_ok = len(valid_vals)
 
-    if valid_vals:
-        k21 = _compute_trimmed_mean(valid_vals)
+    if weighted_items:
+        k21 = _compute_weighted_trimmed_mean(weighted_items)
         prices = _derive_karats(k21)
-        source_mode = "local_trimmed_mean" if sources_ok >= 2 else "single_source"
+        source_mode = "freshness_weighted_trimmed_mean" if sources_ok >= 2 else "single_source"
     elif cache_val is not None:
         k21 = round(cache_val, 2)
         prices = (
@@ -1684,7 +1856,14 @@ async def main(output_path: str | Path | None = None) -> None:
         "global_ref_21": expected_21k,
         "global_ref_meta": global_ref,
         "spread_pct": spread_pct,
+        "excluded_stale_sources": excluded_stale_sources,
+        "freshness_policy": {
+            "default_max_age_hours": MAX_QUOTE_AGE_HOURS_DEFAULT,
+            "half_life_hours": FRESHNESS_HALF_LIFE_HOURS,
+            "min_freshness_weight": MIN_FRESHNESS_WEIGHT,
+        },
         "prices": prices,
+        "freshness_table": freshness_table,
         "debug_quotes": quotes,
     }
 
