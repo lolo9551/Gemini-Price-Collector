@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-21T15:50:21.520236+00:00",
+  "updated_at": "2026-12-21T16:27:00.823893+00:00",
   "indicative_only": true,
   "source_mode": "local_trimmed_mean",
   "sources_ok": 3,
@@ -7,26 +7,26 @@
   "global_ref_21": null,
   "spread_pct": null,
   "prices": {
-    "24": 6552.38,
-    "22": 6006.35,
-    "21": 5733.33,
-    "18": 4914.28,
-    "14": 3822.22,
-    "gold_pound_8g_21": 45866.64,
-    "ounce_24_gram_equiv": 203801.71
+    "24": 6560.0,
+    "22": 6013.33,
+    "21": 5740.0,
+    "18": 4920.0,
+    "14": 3826.67,
+    "gold_pound_8g_21": 45920.0,
+    "ounce_24_gram_equiv": 204038.81
   },
   "debug_quotes": [
     {
       "source": "goldbullioneg",
       "url": "https://goldbullioneg.com/",
-      "karat_21": 5725.0,
+      "karat_21": 5735.0,
       "ok": true,
       "error": null
     },
     {
       "source": "msagold",
       "url": "https://msagold.com/",
-      "karat_21": 5730.0,
+      "karat_21": 5740.0,
       "ok": true,
       "error": null
     },
