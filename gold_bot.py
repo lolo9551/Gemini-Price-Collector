@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import io
+import urllib.error
 from PIL import Image, ImageEnhance, ImageOps
 import pytesseract
 
@@ -96,7 +98,7 @@ SHOT_PATH = Path("/tmp/gold_era_table.png")
 MAX_CACHE_AGE_HOURS = 48.0
 TG_CONCURRENCY_LIMIT = 2
 GLOBAL_BAND_TOL = 0.07
-ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -116,22 +118,9 @@ def _normalize_digits(text: str) -> str:
 
 
 def _clean_num(raw: str) -> float | None:
-    """Parse OCR numbers without blindly deleting decimal/grouping punctuation."""
     if not raw:
         return None
-    s = _normalize_digits(raw).strip().replace("٬", "").replace(" ", "")
-    s = re.sub(r"[^0-9.,]", "", s)
-    if not s:
-        return None
-    # Egyptian gold prices are usually whole EGP/g. Treat commas/dots between
-    # three-digit groups as thousands separators; otherwise retain decimal dot.
-    if re.fullmatch(r"\d{1,3}(?:[,.]\d{3})+", s):
-        s = re.sub(r"[,.]", "", s)
-    elif s.count(",") == 1 and "." not in s:
-        left, right = s.split(",")
-        s = left + ("." + right if len(right) <= 2 else right)
-    else:
-        s = s.replace(",", "")
+    s = _normalize_digits(raw).replace(",", "").replace("٬", "").strip()
     try:
         return float(s)
     except ValueError:
@@ -302,7 +291,7 @@ def _match_karat_to_expected(
 
 def _extract_pair_nums(segment: str) -> list[float]:
     nums: list[float] = []
-    for m in re.finditer(r"(?<!\d)(\d{4,5}(?:[.,٬]\d{3})*|\d{1,3}(?:[.,٬]\d{3})+)(?:[.,]\d{1,2})?(?!\d)", _normalize_digits(segment)):
+    for m in re.finditer(r"\b(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)\b", _normalize_digits(segment)):
         v = _clean_num(m.group(1))
         if v is not None and 1500.0 <= v <= 25000.0:
             nums.append(round(v, 2))
@@ -319,11 +308,7 @@ def _pick_higher_of_pair_in_segment(segment: str, expected_21k: float | None) ->
         if c is not None:
             mapped.append(c)
     if mapped:
-        # A buy/sell pair is often printed together. With a reliable global
-        # reference choose the closest quote; without one avoid blindly taking max.
-        if expected_21k and expected_21k > 0:
-            return min(mapped, key=lambda x: abs(x - expected_21k))
-        return round(statistics.median(mapped), 2)
+        return max(mapped)
     return None
 
 
@@ -378,24 +363,15 @@ def _extract_21k_from_text(
             line_candidates.extend(_extract_21k_candidates_from_segment(line, expected_21k))
 
     if line_candidates:
-        # Prefer values clustered around the expected market price; if several
-        # 21K rows/quotes remain, use their median rather than the highest OCR hit.
-        if expected_21k and expected_21k > 0:
-            plausible = [v for v in line_candidates if abs(v - expected_21k) / expected_21k <= 0.07]
-            if plausible:
-                return round(statistics.median(plausible), 2)
-            return min(line_candidates, key=lambda v: abs(v - expected_21k))
-        return round(statistics.median(line_candidates), 2)
+        return max(line_candidates)
 
     seg_candidates = _extract_21k_candidates_from_segment(cleaned_text, expected_21k)
     if seg_candidates:
-        if expected_21k and expected_21k > 0:
-            return min(seg_candidates, key=lambda v: abs(v - expected_21k))
-        return round(statistics.median(seg_candidates), 2)
+        return max(seg_candidates)
 
     if allow_loose_fallback:
         loose: list[float] = []
-        for m in re.finditer(r"(?<!\d)(\d{4,5}(?:[.,٬]\d{3})*|\d{1,3}(?:[.,٬]\d{3})+)(?:[.,]\d{1,2})?(?!\d)", _normalize_digits(cleaned_text)):
+        for m in re.finditer(r"\b(\d{4}(?:[.,٬]\d{3})?(?:\.\d{1,2})?)\b", _normalize_digits(cleaned_text)):
             v = _clean_num(m.group(1))
             if v is None:
                 continue
@@ -406,9 +382,7 @@ def _extract_21k_from_text(
                 if 4200.0 <= derived <= 6200.0:
                     loose.append(derived)
         if loose:
-            if expected_21k and expected_21k > 0:
-                return min(loose, key=lambda v: abs(v - expected_21k))
-            return round(statistics.median(loose), 2)
+            return max(loose)
 
     return None
 
@@ -605,74 +579,230 @@ def _prepare_ocr_variant(img: Image.Image, mode: str) -> Image.Image:
     return img.convert("L")
 
 
-def _smart_ocr_photo(img_path: Path, expected_21k: float | None = None, channel_name: str = "") -> dict[str, Any]:
-    """OCR price-table graphics using overlapping vertical and column crops."""
+
+COLLECTOR_GRID_W = 10
+COLLECTOR_GRID_H = 14
+COLLECTOR_WIDE = 900
+COLLECTOR_SHAPES_BLACK: tuple[tuple[str, float, str], ...] = (
+    ("0", 0.655, "00378973001489999951289954898369960049967994002898898300189999820017998982001799898200189979940028986996004995289943898314898899510036997400"),
+    ("1", 0.628, "0002897100125899820069999982009987998200662289820000028982000002898200000289820000028982000002898200133589953238899999883899999998"),
+    ("2", 0.695, "00478883001499999941289844898249930049942651003994010000598300000289710000279930000389830000389830000389973222289999888877999999997"),
+    ("3", 0.674, "01478874101699889962499633699448710028951210003894000046896200028998200001689962000000389644200007999961001898699522699627998899720157898510"),
+    ("4", 0.748, "00000588200000489830000179983000049998300018879830017952883004981288301795028830598103993089988899969999999999354557997300000399300000028820"),
+    ("5", 0.688, "17999999612899999961289622221028930000003894222000499999984159998899833664125997000000189822100017988861002797799633699537998899520168998510"),
+    ("6", 0.694, "00268974100389999951179853798349950016736983000000898356641099999999619998758995898300189879810008995994001898289832599603898889620037998510"),
+    ("7", 0.721, "89999999978999999999222222599700000058940000017972000004993000001797100000489410000189810000049940000017981000003994000001797200000299300000"),
+    ("8", 0.681, "00589984101599879961389621599339930029952894003993169866896101899999201599889951698500299699600007998972000798599622699727998899630158998510"),
+    ("9", 0.699, "01689862002699889830699524897299610049949960001896997200399759974689982799999999005765289700000028965630004994798424897237987898300268986200"),
+)
+
+
+def _karats_agree(g21: float, other_val: float, karat: int) -> bool:
+    if karat <= 0 or g21 <= 0 or other_val <= 0:
+        return True
+    return abs((other_val * 21.0 / karat) / g21 - 1.0) <= 0.03
+
+
+def _collector_blobs(mask: bytearray, width: int, height: int) -> list[list[Any]]:
+    seen = bytearray(mask)
+    out: list[list[Any]] = []
+    n_pix = len(seen)
+    for start in range(n_pix):
+        if not seen[start]:
+            continue
+        seen[start] = 0
+        stack = [start]
+        dots: list[int] = []
+        while stack:
+            p = stack.pop()
+            dots.append(p)
+            x = p % width
+            for q in (p - width, p + width, p - 1 if x else -1, p + 1 if x < width - 1 else -1):
+                if 0 <= q < n_pix and seen[q]:
+                    seen[q] = 0
+                    stack.append(q)
+        if 6 <= len(dots) <= 4500:
+            xs = [p % width for p in dots]
+            ys = [p // width for p in dots]
+            out.append([min(xs), min(ys), max(xs) + 1, max(ys) + 1, dots])
+    return out
+
+
+def _collector_shape(blob: list[Any], width: int) -> list[int]:
+    x0, y0, x1, y1, dots = blob
+    w = max(1, x1 - x0)
+    h = max(1, y1 - y0)
+    full = {(p % width - x0, p // width - y0): 1 for p in dots}
+    out: list[int] = []
+    for gy in range(COLLECTOR_GRID_H):
+        for gx in range(COLLECTOR_GRID_W):
+            hit = 0
+            for sy in range(3):
+                for sx in range(3):
+                    px = int((gx + (sx + 0.5) / 3.0) * w / COLLECTOR_GRID_W)
+                    py = int((gy + (sy + 0.5) / 3.0) * h / COLLECTOR_GRID_H)
+                    hit += full.get((px, py), 0)
+            out.append(hit)
+    return out
+
+
+def _collector_digit(blob: list[Any], width: int) -> str:
+    s = _collector_shape(blob, width)
+    wide = (blob[2] - blob[0]) / max(1, (blob[3] - blob[1]))
+    near: dict[str, float] = {}
+    for d, ratio, saved in COLLECTOR_SHAPES_BLACK:
+        far = sum(abs(a - int(b)) for a, b in zip(s, saved)) / (9.0 * len(s)) + abs(wide - ratio) * 0.5
+        near[d] = min(far, near.get(d, 9.0))
+    ranked = sorted((v, k) for k, v in near.items())
+    if len(ranked) < 2:
+        return "?"
+    (best, d), (second, _) = ranked[0], ranked[1]
+    return d if best < 0.24 and (second - best) > 0.012 else "?"
+
+
+def _collector_grid_ocr(img_path: Path, expected_21k: float | None = None) -> float | None:
+    """Collector.py-inspired connected-component digit matcher for clean table cards."""
     try:
-        base = Image.open(img_path).convert("RGB")
+        img = Image.open(img_path).convert("RGB")
+        if img.width <= 0 or img.height <= 0:
+            return None
+        ratio = img.width / img.height
+        if not (0.35 < ratio < 2.8):
+            return None
+        new_h = max(1, round(img.height * COLLECTOR_WIDE / img.width))
+        img = img.resize((COLLECTOR_WIDE, new_h), Image.Resampling.LANCZOS)
+        w, h = img.size
+        raw = img.tobytes()
+        px = list(zip(raw[::3], raw[1::3], raw[2::3]))
+
+        candidates: list[float] = []
+        for dark in (125, 100, 150, 80, 170):
+            mask = bytearray(1 if (r < dark and g < dark and b < dark) else 0 for r, g, b in px)
+            all_blobs = _collector_blobs(mask, w, h)
+            tall = [b for b in all_blobs if 0.014 * w < (b[3] - b[1]) < 0.085 * w and (b[2] - b[0]) < (b[3] - b[1])]
+            if not tall:
+                continue
+            lines: list[tuple[float, list[list[Any]]]] = []
+            for b in sorted(tall, key=lambda bl: (bl[1] + bl[3]) / 2.0):
+                mid = (b[1] + b[3]) / 2.0
+                if lines and abs(mid - lines[-1][0]) < (b[3] - b[1]) * 0.35:
+                    lines[-1][1].append(b)
+                else:
+                    lines.append((mid, [b]))
+            for _, line in lines:
+                line.sort(key=lambda bl: bl[0])
+                digits_txt = ""
+                last = None
+                for b in line:
+                    bh = b[3] - b[1]
+                    if last is not None:
+                        gap = b[0] - last[2]
+                        if gap > bh * 0.55:
+                            val = _clean_num(digits_txt)
+                            if val is not None:
+                                mapped, _ = _match_karat_to_expected(val, expected_21k, tol=GLOBAL_BAND_TOL)
+                                if mapped is not None:
+                                    candidates.append(mapped)
+                            digits_txt = ""
+                    digits_txt += _collector_digit(b, w)
+                    last = b
+                val = _clean_num(digits_txt)
+                if val is not None:
+                    mapped, _ = _match_karat_to_expected(val, expected_21k, tol=GLOBAL_BAND_TOL)
+                    if mapped is not None:
+                        candidates.append(mapped)
+        if candidates:
+            return statistics.median(candidates)
+        return None
+    except Exception:
+        return None
+
+
+def _fetch_tg_preview_photo_urls(entity: str, limit: int = 7) -> list[str]:
+    """Fetch recent photo URLs from public t.me/s/<entity> preview (collector.py pattern)."""
+    try:
+        html_txt = _fetch_html(f"https://t.me/s/{entity}", timeout=10, retries=0)
+        parts = re.split(r'(?=data-post=")', html_txt)[1:]
+        urls: list[str] = []
+        for part in reversed(parts[-25:]):
+            found = re.findall(
+                r"tgme_widget_message_photo_wrap[^>]*?background-image:\s*url\('([^']+)'\)",
+                part,
+            )
+            for u in found:
+                clean_u = u.replace("&amp;", "&").strip()
+                if clean_u and clean_u not in urls:
+                    urls.append(clean_u)
+                    if len(urls) >= limit:
+                        return urls
+        return urls
+    except Exception:
+        return []
+
+def _smart_ocr_photo(img_path: Path, expected_21k: float | None = None, channel_name: str = "") -> dict[str, Any]:
+    """Lean multi-band OCR engine: fast eng pass first, eng+ara only when needed, with miss diagnostics."""
+    try:
+        base = Image.open(img_path)
         w, h = base.size
         if w < 10 or h < 10:
-            return {"text": "", "val": None, "origin": None, "band": None, "candidates": []}
+            return {"text": "", "val": None, "origin": None, "band": None}
 
-        # Egyptian Telegram posts often contain either one 3-karat table or
-        # two narrow BTC/SAM tables side-by-side. OCR each table separately too.
-        regions = [
-            ("full", base),
-            ("top_0_65", base.crop((0, 0, w, int(h * .65)))),
-            ("mid_15_85", base.crop((0, int(h * .15), w, int(h * .85)))),
-        ]
-        if w >= h * 1.15:
-            regions.extend([
-                ("left_table", base.crop((0, 0, int(w * .51), h))),
-                ("right_table", base.crop((int(w * .49), 0, w, h))),
-            ])
+        if channel_name == "younan_telegram":
+            bands = [
+                ("mid_18_65", 0.18, 0.65),
+                ("top_0_45", 0.0, 0.45),
+            ]
+        elif channel_name == "omar_reda_telegram":
+            bands = [
+                ("top_0_42", 0.0, 0.42),
+                ("mid_35_75", 0.35, 0.75),
+            ]
         else:
-            # Portrait graphics: isolate central table area, often below logo/header.
-            regions.append(("central_table", base.crop((0, int(h * .18), w, int(h * .78)))))
+            bands = [
+                ("top_0_45", 0.0, 0.45),
+                ("full", 0.0, 1.0),
+            ]
 
-        records: list[dict[str, Any]] = []
-        snippets: list[str] = []
-        seen_text: set[str] = set()
-        for band_name, crop in regions:
-            for mode in ("clean", "binarized", "inverted"):
+        sample_snippet = ""
+        for band_name, y0_r, y1_r in bands:
+            y0 = max(0, int(h * y0_r))
+            y1 = max(y0 + 1, int(h * y1_r))
+            crop = base.crop((0, y0, w, y1))
+
+            for mode in ("clean", "inverted"):
                 proc = _prepare_ocr_variant(crop, mode)
-                # Table layouts benefit from block, column, and sparse-text modes.
-                for psm in (6, 4, 11, 12):
-                    for lang in ("eng", "eng+ara"):
-                        try:
-                            txt = pytesseract.image_to_string(proc, config=f"--oem 3 --psm {psm} -l {lang}")
-                        except Exception:
-                            continue
-                        compact = " ".join(txt.split())
-                        if compact and compact not in seen_text:
-                            seen_text.add(compact)
-                            snippets.append(compact[:300])
-                        val = _extract_21k_from_text(txt, expected_21k=expected_21k, allow_loose_fallback=True)
-                        if val is None:
-                            continue
-                        label_score = 3 if re.search(r"21\\s*k|عيار\\s*21|21\\s*عيار|عيار\\s*٢١", txt, re.I) else 0
-                        anchor_score = 2 if expected_21k and abs(val-expected_21k)/expected_21k <= 0.035 else 0
-                        records.append({"val": val, "text": txt, "origin": f"smart_ocr:{band_name}:{mode}:psm{psm}:{lang}",
-                                        "band": band_name, "score": label_score + anchor_score})
+                for lang in ("eng", "eng+ara"):
+                    try:
+                        txt = pytesseract.image_to_string(proc, config=f"--psm 6 -l {lang}")
+                    except Exception:
+                        continue
+                    if not txt:
+                        continue
+                    compact = " ".join(txt.split())
+                    if not sample_snippet and compact:
+                        sample_snippet = compact[:120]
 
-        if records:
-            clusters = []
-            for rec in records:
-                cluster = [r for r in records if abs(r["val"]-rec["val"])/max(rec["val"], 1) <= 0.015]
-                clusters.append(cluster)
-            best = max(clusters, key=lambda c: (len(c), sum(r["score"] for r in c)))
-            vals = [r["val"] for r in best]
-            chosen = round(statistics.median(vals), 2)
-            representative = max(best, key=lambda r: r["score"])
-            return {"text": representative["text"], "val": chosen, "origin": representative["origin"],
-                    "band": representative["band"], "candidates": records,
-                    "ocr_agreement_count": len(best), "ocr_attempt_count": len(seen_text)}
+                    val = _extract_21k_from_text(txt, expected_21k=expected_21k, allow_loose_fallback=True)
+                    if val is not None:
+                        return {
+                            "text": txt,
+                            "val": val,
+                            "origin": f"smart_ocr:{band_name}:{mode}:{lang}",
+                            "band": band_name,
+                        }
 
-        sample_snippet = " | ".join(snippets[:3])
-        logger.info("[%s:smart_ocr_miss] file=%s size=%dx%d sample=%r", channel_name or "tg", img_path.name, w, h, sample_snippet)
-        return {"text": sample_snippet, "val": None, "origin": None, "band": None, "candidates": records}
+        logger.info(
+            "[%s:smart_ocr_miss] file=%s size=%dx%d sample=%r",
+            channel_name or "tg",
+            img_path.name,
+            w,
+            h,
+            sample_snippet,
+        )
+        return {"text": sample_snippet, "val": None, "origin": None, "band": None}
     except Exception as exc:
         logger.info("[%s:smart_ocr_err] %s", channel_name or "tg", _fmt_exc(exc))
-        return {"text": "", "val": None, "origin": None, "band": None, "candidates": []}
+        return {"text": "", "val": None, "origin": None, "band": None}
 
 
 def _ocr_karat_mid_crop_fast(img_path: Path, expected_21k: float | None = None) -> str:
@@ -942,6 +1072,35 @@ async def _fetch_telegram_channel_async(
                 "error": None,
             }
 
+        if cfg.name in ("omar_reda_telegram", "younan_telegram"):
+            preview_urls = await asyncio.to_thread(_fetch_tg_preview_photo_urls, cfg.entity, 5)
+            for p_idx, p_url in enumerate(preview_urls[:3]):
+                try:
+                    req = urllib.request.Request(p_url, headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        raw_img = resp.read(3_000_000)
+                    tmp_p = cfg.photo_shot_path.parent / f"{cfg.name}_prev_{p_idx}.jpg"
+                    tmp_p.parent.mkdir(parents=True, exist_ok=True)
+                    tmp_p.write_bytes(raw_img)
+                    try:
+                        grid_val = await asyncio.to_thread(_collector_grid_ocr, tmp_p, expected_21k)
+                        if grid_val is not None:
+                            logger.info("[%s:preview_grid] extracted 21K = %.2f (idx=%d)", cfg.name, grid_val, p_idx)
+                            return {
+                                "source": cfg.name,
+                                "url": cfg.url,
+                                "tg_channel": cfg.entity,
+                                "karat_21": grid_val,
+                                "tg_extract_origin": "collector_preview_grid",
+                                "tg_price_side": "higher_of_pair",
+                                "ok": True,
+                                "error": None,
+                            }
+                    finally:
+                        _safe_unlink(tmp_p)
+                except Exception:
+                    continue
+
         if photo_msgs and (text_msgs_count < 10 or cfg.name in ("omar_reda_telegram", "younan_telegram")):
             cfg.photo_shot_path.parent.mkdir(parents=True, exist_ok=True)
             ocr_deadline = time.monotonic() + 20.0
@@ -981,10 +1140,6 @@ async def _fetch_telegram_channel_async(
                                 "karat_21": val,
                                 "tg_extract_origin": origin,
                                 "tg_price_side": "higher_of_pair",
-                                "ocr_agreement_count": ocr_res.get("ocr_agreement_count"),
-                                "ocr_attempt_count": ocr_res.get("ocr_attempt_count"),
-                                "ocr_candidate_values": [round(r.get("val", 0), 2) for r in ocr_res.get("candidates", [])],
-                                "ocr_text_sample": " ".join(str(ocr_res.get("text", "")).split())[:300],
                                 "ok": True,
                                 "error": None,
                             }
@@ -1328,14 +1483,13 @@ async def main(output_path: str | Path | None = None) -> None:
         )
         source_mode = "cached_fallback" if cache_fresh else "stale_cached_fallback"
     else:
-        k21 = None
-        prices = {"24": None, "22": None, "21": None, "18": None, "14": None,
-                  "gold_pound_8g_21": None, "ounce_24_gram_equiv": None}
+        k21 = 0.0
+        prices = _derive_karats(0.0)
         source_mode = "no_data"
 
     spread_pct = (
         round(((k21 - expected_21k) / expected_21k) * 100.0, 2)
-        if expected_21k and k21 is not None and k21 > 0
+        if expected_21k and k21 > 0
         else None
     )
 
@@ -1343,8 +1497,6 @@ async def main(output_path: str | Path | None = None) -> None:
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "indicative_only": True,
         "source_mode": source_mode,
-        "price_is_cached": source_mode in ("cached_fallback", "stale_cached_fallback"),
-        "cache_is_fresh": cache_fresh if source_mode in ("cached_fallback", "stale_cached_fallback") else None,
         "anchor_source": anchor_source,
         "sources_ok": sources_ok,
         "sources_total": len(quotes),
@@ -1366,7 +1518,7 @@ async def main(output_path: str | Path | None = None) -> None:
         anchor_source,
         sources_ok,
         len(quotes),
-        k21 if k21 is not None else 0.0,
+        k21,
         f"{expected_21k:.2f}" if expected_21k is not None else "none",
     )
 
