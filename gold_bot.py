@@ -613,7 +613,7 @@ def fetch_msagold(expected_21k: float | None = None) -> dict[str, Any]:
         text = _strip_tags(html)
         val = _extract_21k_from_text(text, expected_21k=expected_21k)
         if val is not None:
-            ts = _extract_http_last_modified_iso(hdrs)
+            ts = _extract_page_updated_iso(html) or _extract_http_last_modified_iso(hdrs)
             logger.info("[msagold] extracted 21K = %.2f from %s", val, MSAGOLD_URL)
             return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": val, "price_updated_at": ts, "ok": True, "error": None}
         return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
@@ -657,8 +657,9 @@ async def _fetch_msagold_playwright_fallback(expected_21k: float | None = None) 
                 )
             val = _extract_21k_from_text(rows_text, expected_21k=expected_21k)
             if val is not None:
+                page_ts = _extract_page_updated_iso(rows_text)
                 logger.info("[msagold:playwright] extracted 21K = %.2f", val)
-                return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": val, "ok": True, "error": None}
+                return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": val, "price_updated_at": page_ts, "ok": True, "error": None}
 
             logger.info("[msagold] 21k_not_found in HTML (expected_21k=%s)", expected_21k)
             return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
@@ -1003,7 +1004,7 @@ async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, 
                 txt = _strip_tags(html_txt)
                 val = _extract_21k_from_text(txt, expected_21k=expected_21k, allow_loose_fallback=True)
             if val is not None:
-                ts = _extract_http_last_modified_iso(hdrs)
+                ts = _extract_page_updated_iso(html_txt) or _extract_http_last_modified_iso(hdrs)
                 logger.info("[gold_era:http] extracted 21K = %.2f from %s", val, url)
                 return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "price_updated_at": ts, "ok": True, "error": None}
         except Exception:
@@ -1057,12 +1058,13 @@ async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, 
                 if val is None:
                     val = _extract_21k_from_text(combined, expected_21k=expected_21k, allow_loose_fallback=True)
                 if val is not None:
+                    page_ts = _extract_page_updated_iso(combined)
                     logger.info("[gold_era:locator] extracted 21K = %.2f", val)
                     return {
                         "source": "gold_era",
                         "url": GOLD_ERA_URL,
                         "karat_21": val,
-                        "price_updated_at": datetime.now(timezone.utc).isoformat(),
+                        "price_updated_at": page_ts,
                         "ok": True,
                         "error": None,
                     }
@@ -1106,12 +1108,13 @@ async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, 
 
         val = await asyncio.to_thread(_ocr_gold_era_img, SHOT_PATH)
         if val is not None:
+            page_ts = _extract_page_updated_iso(last_snippet)
             logger.info("[gold_era:table_ocr] extracted 21K = %.2f", val)
             return {
                 "source": "gold_era",
                 "url": GOLD_ERA_URL,
                 "karat_21": val,
-                "price_updated_at": datetime.now(timezone.utc).isoformat(),
+                "price_updated_at": page_ts,
                 "ok": True,
                 "error": None,
             }
@@ -1555,17 +1558,94 @@ def _extract_msg_timestamp_iso(msg: Any) -> str | None:
 def _extract_http_last_modified_iso(headers: dict[str, str] | None) -> str | None:
     if not headers:
         return None
-    for k in ("Last-Modified", "Date"):
-        val = headers.get(k)
-        if val:
+    for k, v in headers.items():
+        if k.lower() == "last-modified" and v:
             try:
                 from email.utils import parsedate_to_datetime
-                dt = parsedate_to_datetime(val)
+                dt = parsedate_to_datetime(v)
                 if dt.tzinfo is None:
                     dt = dt.replace(tzinfo=timezone.utc)
                 return dt.astimezone(timezone.utc).isoformat()
             except Exception:
                 continue
+    return None
+
+
+def _extract_page_updated_iso(html_or_text: str) -> str | None:
+    """Extract an on-page last-updated timestamp (ISO or Arabic month/12h) as Africa/Cairo -> UTC."""
+    if not html_or_text:
+        return None
+    try:
+        from zoneinfo import ZoneInfo
+        cairo_tz = ZoneInfo("Africa/Cairo")
+    except Exception:
+        from datetime import timedelta
+        cairo_tz = timezone(timedelta(hours=2))
+
+    for m in re.finditer(r'<time[^>]*datetime=["\']([^"\']+)["\']', html_or_text, flags=re.I):
+        dt = _parse_iso_utc(m.group(1))
+        if dt is not None:
+            return dt.isoformat()
+
+    norm = _normalize_digits(re.sub(r"<[^>]+>", " ", html_or_text))
+    norm = re.sub(r"\s+", " ", norm)
+
+    # Prefer explicit "last updated for price" phrasing when both price & read timestamps exist
+    ar_months = {
+        "يناير": 1, "فبراير": 2, "مارس": 3, "أبريل": 4, "ابريل": 4,
+        "مايو": 5, "يونيو": 6, "يوليو": 7, "أغسطس": 8, "اغسطس": 8,
+        "سبتمبر": 9, "أكتوبر": 10, "اكتوبر": 10, "نوفمبر": 11, "ديسمبر": 12,
+    }
+    month_pat = "|".join(sorted(ar_months.keys(), key=len, reverse=True))
+    ar_patterns = [
+        rf"(?:آخر\s*تحديث\s*للسعر|آخر\s*تحديث|تحديث\s*السعر)\s*[:\-]?\s*(\d{{1,2}})\s+({month_pat})\s+(\d{{4}})(?:\s*(?:في|الساعة)?\s*(\d{{1,2}}:\d{{2}}(?::\d{{2}})?))?\s*(ص|م|AM|PM|am|pm)?",
+        rf"(\d{{1,2}})\s+({month_pat})\s+(\d{{4}})(?:\s*(?:في|الساعة)?\s*(\d{{1,2}}:\d{{2}}(?::\d{{2}})?))?\s*(ص|م|AM|PM|am|pm)?",
+    ]
+    for pat in ar_patterns:
+        m = re.search(pat, norm, flags=re.I)
+        if not m:
+            continue
+        day = int(m.group(1))
+        month = ar_months.get(m.group(2))
+        year = int(m.group(3))
+        time_s = m.group(4) or "00:00"
+        ampm = (m.group(5) or "").strip().lower()
+        if not month:
+            continue
+        parts = [int(x) for x in time_s.split(":")]
+        hour = parts[0]
+        minute = parts[1] if len(parts) > 1 else 0
+        second = parts[2] if len(parts) > 2 else 0
+        if ampm in ("pm", "م") and hour < 12:
+            hour += 12
+        elif ampm in ("am", "ص") and hour == 12:
+            hour = 0
+        try:
+            dt = datetime(year, month, day, hour, minute, second, tzinfo=cairo_tz)
+            return dt.astimezone(timezone.utc).isoformat()
+        except Exception:
+            continue
+
+    patterns = [
+        r"(?:last\s*updated|updated(?:\s*at)?|آخر\s*تحديث|تحديث)\s*[:\-]?\s*(\d{4}-\d{2}-\d{2})[T\s]+(\d{1,2}:\d{2}(?::\d{2})?)\s*(AM|PM|am|pm|ص|م)?",
+        r"(\d{4}-\d{2}-\d{2})[T\s]+(\d{1,2}:\d{2}(?::\d{2})?)\s*(AM|PM|am|pm|ص|م)",
+    ]
+    for pat in patterns:
+        m = re.search(pat, norm, flags=re.I)
+        if not m:
+            continue
+        date_s, time_s = m.group(1), m.group(2)
+        ampm = (m.group(3) or "").strip().lower()
+        fmt = "%Y-%m-%d %H:%M:%S" if time_s.count(":") == 2 else "%Y-%m-%d %H:%M"
+        try:
+            dt = datetime.strptime(f"{date_s} {time_s}", fmt)
+            if ampm in ("pm", "م") and dt.hour < 12:
+                dt = dt.replace(hour=dt.hour + 12)
+            elif ampm in ("am", "ص") and dt.hour == 12:
+                dt = dt.replace(hour=0)
+            return dt.replace(tzinfo=cairo_tz).astimezone(timezone.utc).isoformat()
+        except Exception:
+            continue
     return None
 
 
