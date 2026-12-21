@@ -61,6 +61,8 @@ def _strip_contact_noise(text: str) -> str:
     cleaned = re.sub(r"https?://\S+|t\.me/\S+|www\.\S+", " ", text, flags=re.IGNORECASE)
     cleaned = re.sub(r"(?:\+?20[\s-]?)?0?1[0125]\d[\s-]?\d{3}[\s-]?\d{4}", " ", cleaned)
     cleaned = re.sub(r"\b\d{7,15}\b", " ", cleaned)
+    # إزالة أحرف التشكيل والفواصل غير المرئية الشائعة في رسائل تليجرام
+    cleaned = re.sub(r"[\u200b-\u200f\u202a-\u202e\u064b-\u065f\u0670]", " ", cleaned)
     return cleaned
 
 
@@ -77,14 +79,12 @@ def _extract_21k_from_segment(segment: str) -> float | None:
         return None
     s = re.sub(r"\s+", " ", _strip_contact_noise(_normalize_digits(segment))).strip()
 
-    currency = r"(?:جنيه|ج\.?م|egp|buy|sell|البيع|الشراء)?"
-
     # 1) صيغ البيع / sell لعيار 21 (المعيار الموحّد)
     sell_patterns = [
-        rf"(?:البيع|بيع|sell)\s*[:：]?\s*(?:local\s*gold\s*)?عيار\s*21[^\d]{{0,24}}(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}",
-        rf"(?:local\s*gold\s*)?عيار\s*21[^\d]{{0,24}}(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}",
-        rf"(?:local\s*gold\s*21|21\s*[kK]|21k|c21)[^\d]{{0,45}}(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}",
-        rf"(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}[^\n\r]{{0,25}}(?:local\s*gold\s*21|عيار\s*21|21\s*[kK]|21k)",
+        r"(?:البيع|بيع|sell)\s*[:：]?\s*(?:local\s*gold\s*)?عيار\s*21\D{0,30}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
+        r"(?:local\s*gold\s*)?عيار\s*21\D{0,30}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
+        r"(?:local\s*gold\s*21|21\s*[kK]|21k|c21)\D{0,45}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
+        r"(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)\D{0,30}(?:local\s*gold\s*21|عيار\s*21|21\s*[kK]|21k)",
     ]
     for pat in sell_patterns:
         for m in re.finditer(pat, s, flags=re.IGNORECASE):
@@ -94,7 +94,7 @@ def _extract_21k_from_segment(segment: str) -> float | None:
 
     # 2) بديل الشراء / buy لعيار 21 إذا لم يتوفر سعر بيع صريح
     buy_patterns = [
-        rf"(?:الشراء|شراء|buy)\s*[:：]?\s*(?:local\s*gold\s*)?عيار\s*21[^\d]{{0,24}}(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}",
+        r"(?:الشراء|شراء|buy)\s*[:：]?\s*(?:local\s*gold\s*)?عيار\s*21\D{0,30}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
     ]
     for pat in buy_patterns:
         for m in re.finditer(pat, s, flags=re.IGNORECASE):
@@ -102,9 +102,9 @@ def _extract_21k_from_segment(segment: str) -> float | None:
             if val is not None and 1500.0 <= val <= 25000.0:
                 return round(val, 2)
 
-    # 3) احتياطي أخير: اشتقاق عيار 21 من عيار 24 إذا لم يرد 21 صراحة
+    # 3) احتياطي: اشتقاق عيار 21 من عيار 24 إذا لم يرد 21 صراحة
     k24_patterns = [
-        rf"(?:البيع|بيع|sell|الشراء|شراء|buy)?\s*[:：]?\s*(?:local\s*gold\s*)?(?:عيار\s*24|24\s*[kK]|24k)[^\d]{{0,28}}(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}",
+        r"(?:البيع|بيع|sell|الشراء|شراء|buy)?\s*[:：]?\s*(?:local\s*gold\s*)?(?:عيار\s*24|24\s*[kK]|24k)\D{0,30}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
     ]
     for pat in k24_patterns:
         for m in re.finditer(pat, s, flags=re.IGNORECASE):
@@ -121,6 +121,7 @@ def _extract_21k_from_text(text: str) -> float | None:
 
     cleaned_text = _strip_contact_noise(text)
 
+    # 1) فحص سطري مباشر
     for line in cleaned_text.splitlines():
         norm_line = _normalize_digits(line)
         if any(k in norm_line.lower() for k in ("21", "24", "عيار", "sell", "buy", "egp", "جنيه")):
@@ -128,7 +129,24 @@ def _extract_21k_from_text(text: str) -> float | None:
             if val is not None:
                 return val
 
-    return _extract_21k_from_segment(cleaned_text)
+    # 2) فحص النص المدمج
+    val = _extract_21k_from_segment(cleaned_text)
+    if val is not None:
+        return val
+
+    # 3) مستخرج مرن أخير: أي رقم سعر واقعي (3500 - 9500) في نص يحمل إشارات تسعير واضحة
+    norm_all = _normalize_digits(cleaned_text).lower()
+    if any(k in norm_all for k in ("البيع", "الشراء", "عيار", "21", "جنيه", "egp")):
+        nums: list[float] = []
+        for m in re.finditer(r"\b(\d{4}(?:[.,٬]\d{3})?(?:\.\d{1,2})?)\b", norm_all):
+            num = _clean_num(m.group(1))
+            if num is not None and 3500.0 <= num <= 9500.0:
+                nums.append(round(num, 2))
+        if nums:
+            # غالباً سعر البيع لعيار 21 يكون ضمن القيم المتوسطة/الأعلى من الشراء
+            return max(nums)
+
+    return None
 
 
 def _fetch_html(url: str, timeout: int = 15) -> str:
