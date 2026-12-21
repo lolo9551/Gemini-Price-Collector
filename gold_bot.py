@@ -56,20 +56,72 @@ def _clean_num(raw: str) -> float | None:
         return None
 
 
-def _extract_21k_from_text(text: str) -> float | None:
-    if not text:
+def _strip_contact_noise(text: str) -> str:
+    cleaned = re.sub(r"https?://\S+|t\.me/\S+|www\.\S+", " ", text, flags=re.IGNORECASE)
+    cleaned = re.sub(r"(?:\+?20[\s-]?)?0?1[0125]\d[\s-]?\d{3}[\s-]?\d{4}", " ", cleaned)
+    cleaned = re.sub(r"\b\d{7,15}\b", " ", cleaned)
+    return cleaned
+
+
+def _extract_21k_from_segment(segment: str) -> float | None:
+    if not segment:
         return None
-    normalized = re.sub(r"\s+", " ", _normalize_digits(text))
-    patterns = [
-        r"(?:local\s*gold\s*21|عيار\s*21|21\s*[kK]|21k|c21)[^\d]{0,45}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
-        r"(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)[^\n\r]{0,30}(?:local\s*gold\s*21|عيار\s*21|21\s*[kK]|21k)",
+    s = re.sub(r"\s+", " ", _strip_contact_noise(_normalize_digits(segment))).strip()
+
+    currency = r"(?:جنيه|ج\.?م|egp|buy|sell|البيع|الشراء)?"
+
+    # 1) صيغ البيع / sell لعيار 21 (المعيار الموحّد)
+    sell_patterns = [
+        rf"(?:البيع|بيع|sell)\s*[:：]?\s*(?:local\s*gold\s*)?عيار\s*21[^\d]{{0,18}}(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}",
+        rf"(?:local\s*gold\s*)?عيار\s*21[^\d]{{0,18}}(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}",
+        rf"(?:local\s*gold\s*21|21\s*[kK]|21k|c21)[^\d]{{0,45}}(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}",
+        rf"(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}[^\n\r]{{0,25}}(?:local\s*gold\s*21|عيار\s*21|21\s*[kK]|21k)",
     ]
-    for pat in patterns:
-        for m in re.finditer(pat, normalized, flags=re.IGNORECASE):
+    for pat in sell_patterns:
+        for m in re.finditer(pat, s, flags=re.IGNORECASE):
             val = _clean_num(m.group(1))
             if val is not None and 1500.0 <= val <= 25000.0:
                 return round(val, 2)
+
+    # 2) بديل الشراء / buy لعيار 21 إذا لم يتوفر سعر بيع صريح
+    buy_patterns = [
+        rf"(?:الشراء|شراء|buy)\s*[:：]?\s*(?:local\s*gold\s*)?عيار\s*21[^\d]{{0,18}}(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}",
+    ]
+    for pat in buy_patterns:
+        for m in re.finditer(pat, s, flags=re.IGNORECASE):
+            val = _clean_num(m.group(1))
+            if val is not None and 1500.0 <= val <= 25000.0:
+                return round(val, 2)
+
+    # 3) احتياطي أخير: اشتقاق عيار 21 من عيار 24 إذا لم يرد 21 صراحة
+    k24_patterns = [
+        rf"(?:البيع|بيع|sell|الشراء|شراء|buy)?\s*[:：]?\s*(?:local\s*gold\s*)?(?:عيار\s*24|24\s*[kK]|24k)[^\d]{{0,25}}(\d{{1,2}}(?:[.,٬]\d{{3}})*(?:\.\d{{1,2}})?)\s*{currency}",
+    ]
+    for pat in k24_patterns:
+        for m in re.finditer(pat, s, flags=re.IGNORECASE):
+            val24 = _clean_num(m.group(1))
+            if val24 is not None and 2000.0 <= val24 <= 30000.0:
+                return round(val24 * (21.0 / 24.0), 2)
+
     return None
+
+
+def _extract_21k_from_text(text: str) -> float | None:
+    if not text:
+        return None
+
+    cleaned_text = _strip_contact_noise(text)
+
+    # فحص سطري أولاً لتجنب تداخل الأسطر
+    for line in cleaned_text.splitlines():
+        norm_line = _normalize_digits(line)
+        if any(k in norm_line.lower() for k in ("21", "24", "عيار", "sell", "buy", "egp", "جنيه")):
+            val = _extract_21k_from_segment(line)
+            if val is not None:
+                return val
+
+    # فحص النص المدمج كمسار احتياطي
+    return _extract_21k_from_segment(cleaned_text)
 
 
 def _fetch_html(url: str, timeout: int = 15) -> str:
@@ -163,7 +215,6 @@ async def _fetch_gold_era_async() -> dict[str, Any]:
             except Exception:
                 pass
 
-            # 1) محاولة سريعة جداً من صفوف الجدول في DOM
             rows_text = await page.evaluate(
                 """() => {
                     const rows = Array.from(document.querySelectorAll('table tr'));
@@ -176,7 +227,6 @@ async def _fetch_gold_era_async() -> dict[str, Any]:
                 await browser.close()
                 return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
 
-            # 2) انتظار قصير ثم فحص innerText كامل
             await page.wait_for_timeout(1500)
             body_text = await page.evaluate("() => document.body ? document.body.innerText : ''")
             val = _extract_21k_from_text(body_text)
@@ -185,7 +235,6 @@ async def _fetch_gold_era_async() -> dict[str, Any]:
                 await browser.close()
                 return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
 
-            # 3) لقطة للجدول فقط (أو أول حاوية أسعار) + OCR سريع
             SHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
             table_loc = page.locator("table").first
             if await table_loc.count() > 0:
@@ -206,6 +255,27 @@ async def _fetch_gold_era_async() -> dict[str, Any]:
     except Exception as exc:
         logger.warning("[gold_era] error: %s", exc)
         return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": str(exc)}
+
+
+def _message_score(txt: str) -> int:
+    cleaned = _strip_contact_noise(_normalize_digits(txt))
+    low = cleaned.lower()
+    score = 0
+    if "الأسعار" in cleaned or "اسعار" in cleaned:
+        score += 3
+    if "البيع" in cleaned or "بيع" in cleaned or "sell" in low:
+        score += 4
+    if "الشراء" in cleaned or "شراء" in cleaned or "buy" in low:
+        score += 3
+    if "عيار" in cleaned:
+        score += 3
+    if "21" in cleaned:
+        score += 4
+    if "24" in cleaned:
+        score += 2
+    if "جنيه" in cleaned or "egp" in low:
+        score += 2
+    return score
 
 
 async def _fetch_elamana_async() -> dict[str, Any]:
@@ -229,13 +299,28 @@ async def _fetch_elamana_async() -> dict[str, Any]:
             if not await client.is_user_authorized():
                 return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": None, "ok": False, "error": "session_unauthorized"}
 
-            messages = await client.get_messages(ELAMANA_TG_ENTITY, limit=20)
-            for msg in messages:
-                txt = getattr(msg, "message", None) or getattr(msg, "raw_text", None) or ""
+            messages = await client.get_messages(ELAMANA_TG_ENTITY, limit=40)
+            candidates: list[tuple[float, float]] = []
+            for idx, msg in enumerate(messages):
+                txt = (
+                    getattr(msg, "message", None)
+                    or getattr(msg, "raw_text", None)
+                    or getattr(msg, "text", None)
+                    or ""
+                )
                 val = _extract_21k_from_text(txt)
                 if val is not None:
-                    logger.info("[elamana_telegram] extracted 21K = %.2f", val)
-                    return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": val, "ok": True, "error": None}
+                    sig_score = _message_score(txt)
+                    # أولوية قوية للرسائل الأحدث (idx=0 الأحدث) مع مراعاة قوة إشارات التسعير
+                    recency_bonus = max(0.0, 20.0 - (idx * 0.6))
+                    total_score = sig_score * 2.0 + recency_bonus
+                    candidates.append((total_score, val))
+
+            if candidates:
+                candidates.sort(key=lambda item: item[0], reverse=True)
+                best_val = candidates[0][1]
+                logger.info("[elamana_telegram] extracted 21K = %.2f", best_val)
+                return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": best_val, "ok": True, "error": None}
 
             return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": None, "ok": False, "error": "karat_21_not_found_in_tg"}
         finally:
