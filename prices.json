@@ -1,19 +1,19 @@
 {
-  "updated_at": "2026-12-21T16:56:36.149887+00:00",
+  "updated_at": "2026-12-21T17:10:48.280319+00:00",
   "indicative_only": true,
   "source_mode": "local_trimmed_mean",
-  "sources_ok": 3,
+  "sources_ok": 2,
   "sources_total": 4,
   "global_ref_21": null,
   "spread_pct": null,
   "prices": {
-    "24": 6556.19,
-    "22": 6009.84,
-    "21": 5736.67,
-    "18": 4917.15,
-    "14": 3824.45,
-    "gold_pound_8g_21": 45893.36,
-    "ounce_24_gram_equiv": 203920.44
+    "24": 6554.29,
+    "22": 6008.1,
+    "21": 5735.0,
+    "18": 4915.71,
+    "14": 3823.33,
+    "gold_pound_8g_21": 45880.0,
+    "ounce_24_gram_equiv": 203861.21
   },
   "debug_quotes": [
     {
@@ -40,9 +40,9 @@
     {
       "source": "elamana_telegram",
       "url": "https://t.me/elamanaAm",
-      "karat_21": 5740.0,
-      "ok": true,
-      "error": null
+      "karat_21": null,
+      "ok": false,
+      "error": "karat_21_not_found_in_tg"
     }
   ]
 }
