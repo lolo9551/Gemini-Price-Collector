@@ -7,7 +7,8 @@ import statistics
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
+from urllib.parse import urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -30,14 +31,55 @@ HEADERS = {
 SOURCES: Dict[str, str] = {
     "goldbullioneg": "https://goldbullioneg.com/",
     "msagold": "https://msagold.com/",
-    "gold_era": "https://gold-era.eg/gold-price/",
+    "gold_era": "https://gold-era.eg/",
 }
+
+COMMON_PRICE_PATHS = [
+    "/gold-price/",
+    "/gold-prices/",
+    "/prices/",
+    "/gold/",
+    "/اسعار-الذهب/",
+    "/سعر-الذهب/",
+]
+
+PRICE_LINK_KEYWORDS = (
+    "gold-price",
+    "gold-prices",
+    "gold_price",
+    "prices",
+    "price",
+    "rates",
+    "gold",
+    "ذهب",
+    "اسعار",
+    "سعر",
+)
+
+SKIP_LINK_KEYWORDS = (
+    "cart",
+    "checkout",
+    "account",
+    "login",
+    "register",
+    "privacy",
+    "terms",
+    "about",
+    "contact",
+    "blog",
+    "news",
+    "product",
+    "shop",
+    "wp-json",
+    "feed",
+)
 
 ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 GRAMS_PER_TROY_OZ = 31.1034768
 DEFAULT_OUTPUT_PATH = Path("prices.json")
 MAX_PAIR_DIFF_RATIO = 0.05  # 5% max allowed gap when only 2 sources succeed
 OUTLIER_BAND_RATIO = 0.04   # 4% band around median for 3+ sources
+MAX_DISCOVERED_PAGES = 4
 
 
 @dataclass
@@ -140,17 +182,76 @@ ADAPTERS: Dict[str, Callable[[str], Optional[float]]] = {
 }
 
 
+def _candidate_subpages(base_url: str, html: str) -> List[str]:
+    base_parsed = urlparse(base_url)
+    base_root = f"{base_parsed.scheme}://{base_parsed.netloc}"
+    scored: List[Tuple[int, str]] = []
+    seen = {base_url.rstrip("/").lower()}
+
+    for path in COMMON_PRICE_PATHS:
+        full = urljoin(base_root + "/", path.lstrip("/"))
+        norm = full.rstrip("/").lower()
+        if norm not in seen:
+            seen.add(norm)
+            scored.append((1, full))
+
+    soup = BeautifulSoup(html, "html.parser")
+    for anchor in soup.select("a[href]"):
+        href = (anchor.get("href") or "").strip()
+        if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
+            continue
+        full = urljoin(base_url, href).split("#", 1)[0]
+        parsed = urlparse(full)
+        if parsed.netloc.lower() != base_parsed.netloc.lower():
+            continue
+        if re.search(r"\.(?:jpg|jpeg|png|webp|gif|svg|pdf|zip|css|js)$", parsed.path, re.I):
+            continue
+
+        norm = full.rstrip("/").lower()
+        if norm in seen:
+            continue
+        seen.add(norm)
+
+        haystack = f"{parsed.path} {anchor.get_text(' ', strip=True)}".lower()
+        if any(bad in haystack for bad in SKIP_LINK_KEYWORDS):
+            continue
+
+        score = sum(2 for kw in PRICE_LINK_KEYWORDS if kw in haystack)
+        if score > 0:
+            scored.append((score, full))
+
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [url for _, url in scored[:MAX_DISCOVERED_PAGES]]
+
+
+def _fetch_html(url: str) -> str:
+    resp = requests.get(url, headers=HEADERS, timeout=20)
+    resp.raise_for_status()
+    return resp.text
+
+
 def fetch_source(name: str, url: str) -> QuoteResult:
+    parser = ADAPTERS[name]
     try:
-        resp = requests.get(url, headers=HEADERS, timeout=20)
-        resp.raise_for_status()
-        debug_snippets(resp.text, name)
-        parser = ADAPTERS[name]
-        price = parser(resp.text)
-        if price is None:
-            return QuoteResult(name, url, None, False, "karat_21_not_found_in_html")
-        logger.info("[%s] extracted 21K = %.2f", name, price)
-        return QuoteResult(name, url, price, True, None)
+        html = _fetch_html(url)
+        debug_snippets(html, name)
+        price = parser(html)
+        if price is not None:
+            logger.info("[%s] extracted 21K = %.2f from %s", name, price, url)
+            return QuoteResult(name, url, price, True, None)
+
+        for candidate_url in _candidate_subpages(url, html):
+            try:
+                sub_html = _fetch_html(candidate_url)
+                sub_price = parser(sub_html)
+                if sub_price is not None:
+                    debug_snippets(sub_html, f"{name}:sub")
+                    logger.info("[%s] discovered 21K = %.2f from %s", name, sub_price, candidate_url)
+                    return QuoteResult(name, candidate_url, sub_price, True, None)
+            except Exception:
+                continue
+
+        return QuoteResult(name, url, None, False, "karat_21_not_found_in_html")
     except Exception as exc:
         logger.warning("[%s] fetch error: %s", name, exc)
         return QuoteResult(name, url, None, False, str(exc)[:140])
@@ -334,3 +435,13 @@ def run_bot(output_path: str = "prices.json", **kwargs) -> None:
     )
     logger.info(
         "Wrote %s | mode=%s | ok=%d/%d | 21K=%.2f",
+        target,
+        payload["source_mode"],
+        payload["sources_ok"],
+        payload["sources_total"],
+        payload["prices"]["21"],
+    )
+
+
+if __name__ == "__main__":
+    run_bot()
