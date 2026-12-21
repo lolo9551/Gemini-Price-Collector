@@ -1,29 +1,29 @@
 {
-  "updated_at": "2026-12-21T21:19:32.350550+00:00",
+  "updated_at": "2026-12-21T21:47:33.612262+00:00",
   "indicative_only": true,
   "source_mode": "local_trimmed_mean",
   "anchor_source": "web_median_global_guarded",
-  "sources_ok": 6,
+  "sources_ok": 8,
   "sources_total": 9,
-  "global_ref_21": 5508.42,
+  "global_ref_21": 5503.56,
   "global_ref_meta": {
     "ok": true,
-    "expected_21k": 5508.42,
-    "spot_usd_oz": 3619.97,
+    "expected_21k": 5503.56,
+    "spot_usd_oz": 3616.78,
     "usd_egp": 54.0907,
     "spot_src": "xaus_spot",
     "fx_src": "er_api",
     "errors": []
   },
-  "spread_pct": 4.02,
+  "spread_pct": 4.07,
   "prices": {
-    "24": 6548.57,
-    "22": 6002.86,
-    "21": 5730.0,
-    "18": 4911.43,
-    "14": 3820.0,
-    "gold_pound_8g_21": 45840.0,
-    "ounce_24_gram_equiv": 203683.3
+    "24": 6545.68,
+    "22": 6000.21,
+    "21": 5727.47,
+    "18": 4909.26,
+    "14": 3818.31,
+    "gold_pound_8g_21": 45819.76,
+    "ounce_24_gram_equiv": 203593.41
   },
   "debug_quotes": [
     {
@@ -45,7 +45,7 @@
       "url": "https://gold-era.eg/gold-price/",
       "karat_21": null,
       "ok": false,
-      "error": "isolated_err:TimeoutError"
+      "error": "table_ocr_no_21k"
     },
     {
       "source": "elamana_telegram",
@@ -65,17 +65,27 @@
       "source": "omar_reda_telegram",
       "url": "https://t.me/Omar_Reda_jewelery",
       "tg_channel": "Omar_Reda_jewelery",
-      "karat_21": null,
-      "ok": false,
-      "error": "karat_21_not_found_in_tg"
+      "karat_21": 5724.83,
+      "tg_extract_origin": "collector_preview_grid",
+      "tg_price_side": "higher_of_pair",
+      "ok": true,
+      "error": null,
+      "raw_karat_21": 5724.83,
+      "tg_norm_mode": "direct_21k",
+      "tg_anchor_source": "web_median_global_guarded"
     },
     {
       "source": "younan_telegram",
       "url": "https://t.me/younangold",
       "tg_channel": "younangold",
-      "karat_21": null,
-      "ok": false,
-      "error": "karat_21_not_found_in_tg"
+      "karat_21": 5720.0,
+      "tg_extract_origin": "collector_preview_grid",
+      "tg_price_side": "higher_of_pair",
+      "ok": true,
+      "error": null,
+      "raw_karat_21": 5720.0,
+      "tg_norm_mode": "direct_21k",
+      "tg_anchor_source": "web_median_global_guarded"
     },
     {
       "source": "mahmoud_heaba_telegram",
