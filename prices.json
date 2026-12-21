@@ -1,19 +1,19 @@
 {
-  "updated_at": "2026-12-21T16:40:48.877900+00:00",
+  "updated_at": "2026-12-21T16:56:36.149887+00:00",
   "indicative_only": true,
-  "source_mode": "cached_fallback",
-  "sources_ok": 1,
+  "source_mode": "local_trimmed_mean",
+  "sources_ok": 3,
   "sources_total": 4,
   "global_ref_21": null,
   "spread_pct": null,
   "prices": {
-    "24": 6560.0,
-    "22": 6013.33,
-    "21": 5740.0,
-    "18": 4920.0,
-    "14": 3826.67,
-    "gold_pound_8g_21": 45920.0,
-    "ounce_24_gram_equiv": 204038.81
+    "24": 6556.19,
+    "22": 6009.84,
+    "21": 5736.67,
+    "18": 4917.15,
+    "14": 3824.45,
+    "gold_pound_8g_21": 45893.36,
+    "ounce_24_gram_equiv": 203920.44
   },
   "debug_quotes": [
     {
@@ -26,9 +26,9 @@
     {
       "source": "msagold",
       "url": "https://msagold.com/",
-      "karat_21": null,
-      "ok": false,
-      "error": "403 Client Error: Forbidden for url: https://msagold.com/"
+      "karat_21": 5740.0,
+      "ok": true,
+      "error": null
     },
     {
       "source": "gold_era",
@@ -40,9 +40,9 @@
     {
       "source": "elamana_telegram",
       "url": "https://t.me/elamanaAm",
-      "karat_21": null,
-      "ok": false,
-      "error": "unpack requires a buffer of 275 bytes"
+      "karat_21": 5740.0,
+      "ok": true,
+      "error": null
     }
   ]
 }
