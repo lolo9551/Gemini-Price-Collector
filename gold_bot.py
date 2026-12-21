@@ -345,6 +345,59 @@ def fetch_msagold() -> dict[str, Any]:
         return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": None, "ok": False, "error": _fmt_exc(exc)}
 
 
+async def _fetch_msagold_playwright_fallback() -> dict[str, Any]:
+    if async_playwright is None:
+        return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
+
+    browser = None
+    try:
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            context = await browser.new_context(
+                user_agent=(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/131.0.0.0 Safari/537.36"
+                ),
+                viewport={"width": 1366, "height": 900},
+            )
+            page = await context.new_page()
+            page.set_default_timeout(20000)
+            await page.goto(MSAGOLD_URL, wait_until="domcontentloaded", timeout=25000)
+            try:
+                await page.wait_for_selector("table tr", timeout=10000)
+            except Exception:
+                pass
+
+            rows_text = await page.evaluate(
+                """() => Array.from(document.querySelectorAll('table tr'))
+                    .map(r => (r.innerText || '').replace(/\\t+/g, ' | ').trim())
+                    .join('\\n')"""
+            )
+            val = _extract_21k_from_text(rows_text)
+            if val is not None:
+                logger.info("[msagold:playwright] extracted 21K = %.2f", val)
+                return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": val, "ok": True, "error": None}
+
+            body_text = await page.evaluate("() => document.body ? document.body.innerText : ''")
+            val = _extract_21k_from_text(body_text)
+            if val is not None:
+                logger.info("[msagold:rendered] extracted 21K = %.2f", val)
+                return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": val, "ok": True, "error": None}
+
+            return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
+    except Exception as exc:
+        err_txt = _fmt_exc(exc)
+        logger.warning("[msagold:playwright] error: %s", err_txt)
+        return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": None, "ok": False, "error": f"pw_err:{err_txt}"}
+    finally:
+        if browser is not None:
+            try:
+                await browser.close()
+            except Exception:
+                pass
+
+
 def _safe_unlink(path: Path) -> None:
     try:
         if path.exists():
@@ -390,15 +443,15 @@ async def _fetch_gold_era_async() -> dict[str, Any]:
                 viewport={"width": 1366, "height": 900},
             )
             page = await context.new_page()
-            page.set_default_timeout(25000)
+            page.set_default_timeout(20000)
 
-            await page.goto(GOLD_ERA_URL, wait_until="domcontentloaded", timeout=30000)
+            await page.goto(GOLD_ERA_URL, wait_until="domcontentloaded", timeout=25000)
             try:
-                await page.wait_for_selector("table", timeout=12000)
+                await page.wait_for_selector("table", timeout=8000)
             except Exception:
                 pass
 
-            for _ in range(3):
+            for _ in range(2):
                 rows_text = await page.evaluate(
                     """() => {
                         const rows = Array.from(document.querySelectorAll('table tr'));
@@ -409,7 +462,7 @@ async def _fetch_gold_era_async() -> dict[str, Any]:
                 if val is not None:
                     logger.info("[gold_era:dom_table] extracted 21K = %.2f", val)
                     return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
-                await page.wait_for_timeout(1200)
+                await page.wait_for_timeout(1000)
 
             body_text = await page.evaluate("() => document.body ? document.body.innerText : ''")
             val = _extract_21k_from_text(body_text)
@@ -433,8 +486,9 @@ async def _fetch_gold_era_async() -> dict[str, Any]:
 
         return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": "table_ocr_no_21k"}
     except Exception as exc:
-        logger.warning("[gold_era] error: %s", exc)
-        return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": _fmt_exc(exc)}
+        err_txt = _fmt_exc(exc)
+        logger.warning("[gold_era] error: %s", err_txt)
+        return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": err_txt}
     finally:
         _safe_unlink(SHOT_PATH)
         if browser is not None:
@@ -449,19 +503,27 @@ async def _fetch_web_sources_isolated() -> list[dict[str, Any]]:
         try:
             return await asyncio.wait_for(asyncio.to_thread(fetch_goldbullioneg), timeout=40)
         except Exception as exc:
-            return {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": None, "ok": False, "error": f"isolated_err:{_fmt_exc(exc)}"}
+            err_txt = _fmt_exc(exc)
+            return {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": None, "ok": False, "error": f"isolated_err:{err_txt}"}
 
     async def _safe_msa() -> dict[str, Any]:
         try:
-            return await asyncio.wait_for(asyncio.to_thread(fetch_msagold), timeout=40)
+            res = await asyncio.wait_for(asyncio.to_thread(fetch_msagold), timeout=30)
+            if res.get("ok"):
+                return res
+            if res.get("error") == "21k_not_found":
+                return await asyncio.wait_for(_fetch_msagold_playwright_fallback(), timeout=35)
+            return res
         except Exception as exc:
-            return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": None, "ok": False, "error": f"isolated_err:{_fmt_exc(exc)}"}
+            err_txt = _fmt_exc(exc)
+            return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": None, "ok": False, "error": f"isolated_err:{err_txt}"}
 
     async def _safe_era() -> dict[str, Any]:
         try:
             return await asyncio.wait_for(_fetch_gold_era_async(), timeout=45)
         except Exception as exc:
-            return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": f"isolated_err:{_fmt_exc(exc)}"}
+            err_txt = _fmt_exc(exc)
+            return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": f"isolated_err:{err_txt}"}
 
     gathered = await asyncio.gather(_safe_bullion(), _safe_msa(), _safe_era(), return_exceptions=True)
     defaults = [
@@ -582,20 +644,29 @@ async def _fetch_telegram_channel_async(
                 recency_bonus = max(0.0, 25.0 - (idx * 0.4))
                 total_score = sig_score * 2.5 + recency_bonus
                 candidates.append((total_score, msg_id, val, origin))
-            elif getattr(msg, "photo", None) is not None and len(photo_msgs) < 3:
+            elif getattr(msg, "photo", None) is not None and len(photo_msgs) < 1:
                 photo_msgs.append((idx, msg))
 
         if candidates:
             candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
-            best_val = candidates[0][2]
-            best_origin = candidates[0][3]
-            logger.info("[%s] extracted 21K = %.2f (origin=%s, text_msgs=%d)", cfg.name, best_val, best_origin, text_msgs_count)
+            best_score, best_msg_id, best_val, best_origin = candidates[0]
+            logger.info(
+                "[%s] extracted 21K = %.2f (msg_id=%d, score=%.1f, origin=%s, text_msgs=%d)",
+                cfg.name,
+                best_val,
+                best_msg_id,
+                best_score,
+                best_origin,
+                text_msgs_count,
+            )
             return {
                 "source": cfg.name,
                 "url": cfg.url,
                 "tg_channel": cfg.entity,
+                "tg_msg_id": best_msg_id,
                 "karat_21": best_val,
                 "tg_extract_origin": best_origin,
+                "tg_price_side": "higher_of_pair",
                 "ok": True,
                 "error": None,
             }
@@ -603,294 +674,9 @@ async def _fetch_telegram_channel_async(
         cfg.photo_shot_path.parent.mkdir(parents=True, exist_ok=True)
         for idx, msg in photo_msgs:
             downloaded_path: Path | None = None
+            msg_id = int(getattr(msg, "id", 0) or 0)
             try:
-                downloaded = await client.download_media(msg, file=str(cfg.photo_shot_path))
-                if downloaded:
-                    downloaded_path = Path(downloaded)
-                    ocr_txt = await asyncio.to_thread(_ocr_table_fast, downloaded_path)
-                    val, origin = _extract_tg_value_with_origin(ocr_txt, "telethon_photo_ocr")
-                    if val is not None and origin is not None:
-                        logger.info("[%s:ocr] extracted 21K = %.2f (idx=%d)", cfg.name, val, idx)
-                        return {
-                            "source": cfg.name,
-                            "url": cfg.url,
-                            "tg_channel": cfg.entity,
-                            "karat_21": val,
-                            "tg_extract_origin": origin,
-                            "ok": True,
-                            "error": None,
-                        }
-            except Exception:
-                continue
-            finally:
-                _safe_unlink(cfg.photo_shot_path)
-                if downloaded_path is not None:
-                    _safe_unlink(downloaded_path)
-
-        preview_val, preview_origin = await asyncio.wait_for(_fetch_telegram_preview_ocr_fallback(cfg), timeout=18)
-        if preview_val is not None:
-            return {
-                "source": cfg.name,
-                "url": cfg.url,
-                "tg_channel": cfg.entity,
-                "karat_21": preview_val,
-                "tg_extract_origin": preview_origin,
-                "ok": True,
-                "error": None,
-            }
-
-        logger.info("[%s] no_21k (msgs=%d, text_msgs=%d, photos=%d)", cfg.name, len(messages), text_msgs_count, len(photo_msgs))
-        return {"source": cfg.name, "url": cfg.url, "tg_channel": cfg.entity, "karat_21": None, "ok": False, "error": "karat_21_not_found_in_tg"}
-    except Exception as exc:
-        logger.warning("[%s] error: %s", cfg.name, exc)
-        return {"source": cfg.name, "url": cfg.url, "tg_channel": cfg.entity, "karat_21": None, "ok": False, "error": str(exc)}
-
-
-async def _fetch_telegram_sources_async() -> list[dict[str, Any]]:
-    api_id_raw = (os.getenv("TG_API_ID") or "").strip()
-    api_hash = (os.getenv("TG_API_HASH") or "").strip()
-    raw_session = os.getenv("TG_SESSION") or ""
-    session_str = "".join(raw_session.split())
-
-    if not api_id_raw or not api_hash or not session_str:
-        return [
-            {"source": cfg.name, "url": cfg.url, "tg_channel": cfg.entity, "karat_21": None, "ok": False, "error": "secrets_not_configured"}
-            for cfg in TELEGRAM_SOURCES
-        ]
-
-    if TelegramClient is None or StringSession is None:
-        return [
-            {"source": cfg.name, "url": cfg.url, "tg_channel": cfg.entity, "karat_21": None, "ok": False, "error": "telethon_not_installed"}
-            for cfg in TELEGRAM_SOURCES
-        ]
-
-    try:
-        api_id = int(api_id_raw)
-        logger.info("[telegram] session_len=%d channels=%d", len(session_str), len(TELEGRAM_SOURCES))
-        client = TelegramClient(StringSession(session_str), api_id, api_hash)
-        await client.connect()
-        try:
-            if not await client.is_user_authorized():
-                return [
-                    {"source": cfg.name, "url": cfg.url, "tg_channel": cfg.entity, "karat_21": None, "ok": False, "error": "session_unauthorized"}
-                    for cfg in TELEGRAM_SOURCES
-                ]
-
-            sem = asyncio.Semaphore(TG_CONCURRENCY_LIMIT)
-
-            async def _fetch_one(cfg: TelegramSourceConfig) -> dict[str, Any]:
-                async with sem:
-                    try:
-                        return await asyncio.wait_for(_fetch_telegram_channel_async(client, cfg), timeout=45)
-                    except Exception as exc:
-                        logger.warning("[%s] isolated timeout/error: %s", cfg.name, exc)
-                        return {
-                            "source": cfg.name,
-                            "url": cfg.url,
-                            "tg_channel": cfg.entity,
-                            "karat_21": None,
-                            "ok": False,
-                            "error": f"isolated_err:{exc}",
-                        }
-
-            gathered = await asyncio.gather(*(_fetch_one(cfg) for cfg in TELEGRAM_SOURCES), return_exceptions=True)
-            results: list[dict[str, Any]] = []
-            for cfg, item in zip(TELEGRAM_SOURCES, gathered):
-                if isinstance(item, dict):
-                    results.append(item)
-                else:
-                    results.append(
-                        {"source": cfg.name, "url": cfg.url, "tg_channel": cfg.entity, "karat_21": None, "ok": False, "error": str(item)}
-                    )
-            return results
-        finally:
-            try:
-                await client.disconnect()
-            except Exception:
-                pass
-    except Exception as exc:
-        logger.warning("[telegram] client error: %s", exc)
-        return [
-            {"source": cfg.name, "url": cfg.url, "tg_channel": cfg.entity, "karat_21": None, "ok": False, "error": str(exc)}
-            for cfg in TELEGRAM_SOURCES
-        ]
-
-
-def _compute_trimmed_mean(values: list[float]) -> float:
-    if len(values) >= 3:
-        ordered = sorted(values)
-        return round(statistics.mean(ordered[1:-1]), 2)
-    return round(statistics.mean(values), 2)
-
-
-def _derive_karats(k21: float) -> dict[str, float]:
-    k24 = round(k21 * (24.0 / 21.0), 2)
-    k22 = round(k21 * (22.0 / 21.0), 2)
-    k18 = round(k21 * (18.0 / 21.0), 2)
-    k14 = round(k21 * (14.0 / 21.0), 2)
-    pound_8g = round(k21 * 8.0, 2)
-    ounce_24_equiv = round(k24 * 31.1034768, 2)
-    return {
-        "24": k24,
-        "22": k22,
-        "21": round(k21, 2),
-        "18": k18,
-        "14": k14,
-        "gold_pound_8g_21": pound_8g,
-        "ounce_24_gram_equiv": ounce_24_equiv,
-    }
-
-
-def _load_previous_prices(output_path: Path) -> dict[str, Any] | None:
-    if not output_path.exists():
-        return None
-    try:
-        return json.loads(output_path.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-
-
-def _get_fresh_cache_anchor(previous: dict[str, Any] | None) -> tuple[float | None, bool]:
-    if not previous or not isinstance(previous.get("prices"), dict):
-        return None, False
-    raw_21 = previous["prices"].get("21")
-    if not isinstance(raw_21, (int, float)) or raw_21 <= 0:
-        return None, False
-
-    updated_raw = previous.get("updated_at")
-    if isinstance(updated_raw, str):
-        try:
-            dt = datetime.fromisoformat(updated_raw.replace("Z", "+00:00"))
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            age_hours = (datetime.now(timezone.utc) - dt).total_seconds() / 3600.0
-            if age_hours > MAX_CACHE_AGE_HOURS:
-                return float(raw_21), False
-        except Exception:
-            return None, False
-
-    return float(raw_21), True
-
-
-async def main(output_path: str | Path | None = None) -> None:
-    target_path = Path(output_path) if output_path is not None else OUTPUT_PATH
-    previous = _load_previous_prices(target_path)
-
-    web_task = asyncio.create_task(_fetch_web_sources_isolated())
-    tg_task = asyncio.create_task(_fetch_telegram_sources_async())
-    web_res, tg_res = await asyncio.gather(web_task, tg_task, return_exceptions=True)
-
-    if isinstance(web_res, list):
-        web_quotes = web_res
-    else:
-        err = str(web_res)
-        web_quotes = [
-            {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": None, "ok": False, "error": err},
-            {"source": "msagold", "url": MSAGOLD_URL, "karat_21": None, "ok": False, "error": err},
-            {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": err},
-        ]
-
-    if isinstance(tg_res, list):
-        tg_quotes = tg_res
-    else:
-        err = str(tg_res)
-        tg_quotes = [
-            {"source": cfg.name, "url": cfg.url, "tg_channel": cfg.entity, "karat_21": None, "ok": False, "error": err}
-            for cfg in TELEGRAM_SOURCES
-        ]
-
-    web_anchors = [
-        float(q["karat_21"])
-        for q in web_quotes
-        if q.get("ok") and isinstance(q.get("karat_21"), (int, float))
-    ]
-
-    cache_val, cache_fresh = _get_fresh_cache_anchor(previous)
-    if len(web_anchors) >= 2:
-        anchor_source = "web_median"
-        anchors = web_anchors
-    elif cache_fresh and cache_val is not None:
-        anchor_source = "fresh_cache"
-        anchors = [cache_val]
-    elif len(web_anchors) == 1:
-        anchor_source = "single_web_anchor"
-        anchors = web_anchors
-    else:
-        anchor_source = "none"
-        anchors = []
-
-    normalized_tg_quotes: list[dict[str, Any]] = []
-    for q_tg in tg_quotes:
-        if q_tg.get("ok") and isinstance(q_tg.get("karat_21"), (int, float)):
-            raw_tg_val = float(q_tg["karat_21"])
-            norm_val, norm_tag, reject_reason = _normalize_tg_to_21k_with_anchor(
-                raw_tg_val, anchors, rel_tol=0.06
-            )
-            if norm_val is not None:
-                normalized_tg_quotes.append(
-                    {
-                        **q_tg,
-                        "karat_21": norm_val,
-                        "raw_karat_21": raw_tg_val,
-                        "tg_norm_mode": norm_tag,
-                        "tg_anchor_source": anchor_source,
-                        "error": None,
-                    }
+                downloaded = await asyncio.wait_for(
+                    client.download_media(msg, file=str(cfg.photo_shot_path)),
+                    timeout=10,
                 )
-            else:
-                normalized_tg_quotes.append(
-                    {
-                        **q_tg,
-                        "karat_21": None,
-                        "raw_karat_21": raw_tg_val,
-                        "ok": False,
-                        "tg_norm_mode": None,
-                        "tg_anchor_source": anchor_source,
-                        "error": reject_reason,
-                    }
-                )
-        else:
-            normalized_tg_quotes.append(q_tg)
-
-    quotes = [*web_quotes, *normalized_tg_quotes]
-    valid_vals = [q["karat_21"] for q in quotes if q.get("ok") and isinstance(q.get("karat_21"), (int, float))]
-    sources_ok = len(valid_vals)
-
-    if valid_vals:
-        k21 = _compute_trimmed_mean([float(v) for v in valid_vals])
-        prices = _derive_karats(k21)
-        source_mode = "local_trimmed_mean" if sources_ok >= 2 else "single_source"
-    elif cache_val is not None:
-        k21 = round(cache_val, 2)
-        prices = previous["prices"] if isinstance(previous, dict) and isinstance(previous.get("prices"), dict) else _derive_karats(k21)
-        source_mode = "cached_fallback" if cache_fresh else "stale_cached_fallback"
-    else:
-        k21 = 0.0
-        prices = _derive_karats(0.0)
-        source_mode = "no_data"
-
-    payload = {
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-        "indicative_only": True,
-        "source_mode": source_mode,
-        "anchor_source": anchor_source,
-        "sources_ok": sources_ok,
-        "sources_total": len(quotes),
-        "global_ref_21": None,
-        "spread_pct": None,
-        "prices": prices,
-        "debug_quotes": quotes,
-    }
-
-    target_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    logger.info("Wrote %s | mode=%s | anchor=%s | ok=%d/%d | 21K=%.2f", target_path, source_mode, anchor_source, sources_ok, len(quotes), k21)
-
-
-def run_bot(output_path: str | Path = "prices.json") -> None:
-    global OUTPUT_PATH
-    OUTPUT_PATH = Path(output_path)
-    asyncio.run(main(OUTPUT_PATH))
-
-
-if __name__ == "__main__":
-    run_bot()
