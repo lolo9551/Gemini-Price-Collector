@@ -182,6 +182,20 @@ def _fetch_global_expected_21k() -> dict[str, Any]:
             errors.append("goldapi_miss")
 
     if spot_usd_oz is None:
+        # Public XAU spot fallback (xaus.com)
+        data = _fetch_json("https://xaus.com/api/v1/spot", timeout=5)
+        if isinstance(data, dict):
+            raw_spot = data.get("spot_usd_oz")
+            if raw_spot is None and isinstance(data.get("xau"), dict):
+                raw_spot = data["xau"].get("price")
+            if isinstance(raw_spot, (int, float)) and 1000.0 <= float(raw_spot) <= 15000.0:
+                spot_usd_oz = float(raw_spot)
+                spot_src = "xaus_spot"
+            else:
+                errors.append("xaus_miss")
+
+    if spot_usd_oz is None:
+        # Secondary Stooq CSV fallback
         try:
             req = urllib.request.Request(
                 "https://stooq.com/q/l/?s=xauusd&f=sd2t2ohlcv&h&e=csv",
@@ -246,13 +260,20 @@ def _fetch_global_expected_21k() -> dict[str, Any]:
     }
 
 
-def _match_karat_to_expected(val: float, expected_21k: float | None, tol: float = GLOBAL_BAND_TOL) -> tuple[float | None, str | None]:
+def _match_karat_to_expected(
+    val: float,
+    expected_21k: float | None,
+    tol: float = GLOBAL_BAND_TOL,
+) -> tuple[float | None, str | None]:
     if not (1500.0 <= val <= 25000.0):
         return None, None
 
     if expected_21k is None or expected_21k <= 0:
         if 4200.0 <= val <= 6200.0:
             return round(val, 2), "unanchored_21k"
+        derived_24 = round(val * (21.0 / 24.0), 2)
+        if 4200.0 <= derived_24 <= 6200.0:
+            return derived_24, "unanchored_derived_24k"
         return None, None
 
     candidates = [
@@ -323,7 +344,11 @@ def _extract_21k_candidates_from_segment(segment: str, expected_21k: float | Non
     return derived
 
 
-def _extract_21k_from_text(text: str, expected_21k: float | None = None) -> float | None:
+def _extract_21k_from_text(
+    text: str,
+    expected_21k: float | None = None,
+    allow_loose_fallback: bool = False,
+) -> float | None:
     if not text or _is_ad_only_message(text):
         return None
 
@@ -342,6 +367,21 @@ def _extract_21k_from_text(text: str, expected_21k: float | None = None) -> floa
     if seg_candidates:
         return max(seg_candidates)
 
+    if allow_loose_fallback:
+        loose: list[float] = []
+        for m in re.finditer(r"\b(\d{4}(?:[.,٬]\d{3})?(?:\.\d{1,2})?)\b", _normalize_digits(cleaned_text)):
+            v = _clean_num(m.group(1))
+            if v is None:
+                continue
+            if 4200.0 <= v <= 6200.0:
+                loose.append(round(v, 2))
+            elif 6150.0 < v <= 7500.0:
+                derived = round(v * (21.0 / 24.0), 2)
+                if 4200.0 <= derived <= 6200.0:
+                    loose.append(derived)
+        if loose:
+            return max(loose)
+
     return None
 
 
@@ -349,8 +389,13 @@ def _extract_tg_value_with_origin(
     text: str,
     base_origin: str,
     expected_21k: float | None = None,
+    allow_loose_fallback: bool = False,
 ) -> tuple[float | None, str | None]:
-    direct = _extract_21k_from_text(text, expected_21k=expected_21k)
+    direct = _extract_21k_from_text(
+        text,
+        expected_21k=expected_21k,
+        allow_loose_fallback=allow_loose_fallback,
+    )
     if direct is not None:
         return direct, base_origin
     return None, None
@@ -359,7 +404,7 @@ def _extract_tg_value_with_origin(
 def _normalize_tg_to_21k_with_anchor(
     tg_val: float | None,
     anchor_vals: list[float],
-    rel_tol: float = 0.05,
+    rel_tol: float = 0.06,
 ) -> tuple[float | None, str | None, str | None]:
     if tg_val is None or not (1500.0 <= tg_val <= 25000.0):
         return None, None, "invalid_range"
@@ -628,55 +673,6 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None) -> list
     return out
 
 
-async def _fetch_telegram_preview_ocr_fallback(
-    cfg: TelegramSourceConfig,
-    expected_21k: float | None = None,
-) -> tuple[float | None, str | None]:
-    if async_playwright is None:
-        return None, None
-
-    browser = None
-    try:
-        async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=True)
-            context = await browser.new_context(
-                user_agent=(
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/131.0.0.0 Safari/537.36"
-                ),
-                viewport={"width": 900, "height": 1100},
-            )
-            page = await context.new_page()
-            page.set_default_timeout(10000)
-            await page.goto(cfg.preview_url, wait_until="domcontentloaded", timeout=12000)
-            await page.wait_for_timeout(800)
-
-            cards = page.locator(".tgme_widget_message_wrap")
-            count = await cards.count()
-            cfg.preview_shot_path.parent.mkdir(parents=True, exist_ok=True)
-
-            for idx in range(count - 1, max(-1, count - 3), -1):
-                card = cards.nth(idx)
-                card_txt = (await card.inner_text()) or ""
-                if _is_ad_only_message(card_txt):
-                    continue
-                val, origin = _extract_tg_value_with_origin(card_txt, "preview_dom", expected_21k=expected_21k)
-                if val is not None:
-                    logger.info("[%s:preview_dom] extracted 21K = %.2f", cfg.name, val)
-                    return val, origin
-    except Exception:
-        return None, None
-    finally:
-        _safe_unlink(cfg.preview_shot_path)
-        if browser is not None:
-            try:
-                await browser.close()
-            except Exception:
-                pass
-    return None, None
-
-
 def _message_score(txt: str, val: float) -> float:
     cleaned = _strip_contact_noise(_normalize_digits(txt))
     low = cleaned.lower()
@@ -722,7 +718,12 @@ async def _fetch_telegram_channel_async(
             )
             if txt.strip():
                 text_msgs_count += 1
-            val, origin = _extract_tg_value_with_origin(txt, "direct_21k_text", expected_21k=expected_21k)
+            val, origin = _extract_tg_value_with_origin(
+                txt,
+                "direct_21k_text",
+                expected_21k=expected_21k,
+                allow_loose_fallback=False,
+            )
             if val is not None and origin is not None:
                 sig_score = _message_score(txt, val)
                 msg_id = int(getattr(msg, "id", 0) or 0)
@@ -731,6 +732,27 @@ async def _fetch_telegram_channel_async(
                 candidates.append((total_score, msg_id, val, origin))
             elif getattr(msg, "photo", None) is not None and len(photo_msgs) < 1:
                 photo_msgs.append((idx, msg))
+
+        # Second pass on text messages with loose fallback so channels don't get stuck on OCR
+        if not candidates and text_msgs_count > 0:
+            for idx, msg in enumerate(messages):
+                txt = (
+                    getattr(msg, "message", None)
+                    or getattr(msg, "raw_text", None)
+                    or getattr(msg, "text", None)
+                    or ""
+                )
+                val, origin = _extract_tg_value_with_origin(
+                    txt,
+                    "loose_21k_text",
+                    expected_21k=None,
+                    allow_loose_fallback=True,
+                )
+                if val is not None and origin is not None:
+                    sig_score = _message_score(txt, val)
+                    msg_id = int(getattr(msg, "id", 0) or 0)
+                    recency_bonus = max(0.0, 25.0 - (idx * 0.4))
+                    candidates.append((sig_score * 2.5 + recency_bonus, msg_id, val, origin))
 
         if candidates:
             candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
@@ -756,7 +778,7 @@ async def _fetch_telegram_channel_async(
                 "error": None,
             }
 
-        if text_msgs_count < 10:
+        if text_msgs_count < 10 and photo_msgs:
             cfg.photo_shot_path.parent.mkdir(parents=True, exist_ok=True)
             for idx, msg in photo_msgs:
                 downloaded_path: Path | None = None
@@ -769,7 +791,12 @@ async def _fetch_telegram_channel_async(
                     if downloaded:
                         downloaded_path = Path(downloaded)
                         ocr_txt = await asyncio.to_thread(_ocr_table_fast, downloaded_path, expected_21k)
-                        val, origin = _extract_tg_value_with_origin(ocr_txt, "telethon_photo_ocr", expected_21k=expected_21k)
+                        val, origin = _extract_tg_value_with_origin(
+                            ocr_txt,
+                            "telethon_photo_ocr",
+                            expected_21k=expected_21k,
+                            allow_loose_fallback=True,
+                        )
                         if val is not None and origin is not None:
                             logger.info(
                                 "[%s:ocr] extracted 21K = %.2f (msg_id=%d, idx=%d)",
@@ -795,22 +822,6 @@ async def _fetch_telegram_channel_async(
                     _safe_unlink(cfg.photo_shot_path)
                     if downloaded_path is not None:
                         _safe_unlink(downloaded_path)
-
-            preview_val, preview_origin = await asyncio.wait_for(
-                _fetch_telegram_preview_ocr_fallback(cfg, expected_21k=expected_21k),
-                timeout=12,
-            )
-            if preview_val is not None:
-                return {
-                    "source": cfg.name,
-                    "url": cfg.url,
-                    "tg_channel": cfg.entity,
-                    "karat_21": preview_val,
-                    "tg_extract_origin": preview_origin,
-                    "tg_price_side": "higher_of_pair",
-                    "ok": True,
-                    "error": None,
-                }
 
         logger.info(
             "[%s] no_21k (msgs=%d, text_msgs=%d, photos=%d)",
@@ -1095,7 +1106,7 @@ async def main(output_path: str | Path | None = None) -> None:
             norm_val, norm_tag, reject_reason = _normalize_tg_to_21k_with_anchor(
                 raw_tg_val,
                 anchors,
-                rel_tol=GLOBAL_BAND_TOL,
+                rel_tol=0.06,
             )
             if norm_val is not None:
                 normalized_tg_quotes.append(
