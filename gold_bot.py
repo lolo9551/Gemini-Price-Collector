@@ -309,5 +309,11 @@ async def main() -> None:
     logger.info("Wrote %s | mode=%s | ok=%d/%d | 21K=%.2f", OUTPUT_PATH, source_mode, sources_ok, len(quotes), k21)
 
 
-if __name__ == "__main__":
+def run_bot(output_path: str | Path = "prices.json") -> None:
+    global OUTPUT_PATH
+    OUTPUT_PATH = Path(output_path)
     asyncio.run(main())
+
+
+if __name__ == "__main__":
+    run_bot()
