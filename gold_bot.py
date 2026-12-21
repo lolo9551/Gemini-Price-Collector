@@ -93,36 +93,34 @@ def _extract_21k_from_segment(segment: str) -> float | None:
     s = re.sub(r"\s+", " ", _strip_contact_noise(_normalize_digits(segment))).strip()
 
     sell_patterns = [
-        r"(?:البيع|بيع|sell)\s*[:：]?\s*(?:local\s*gold\s*)?عيار\s*21\D{0,30}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
-        r"(?:local\s*gold\s*)?عيار\s*21\D{0,30}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
+        r"(?:البيع|بيع|sell)\s*[:：]?\s*(?:local\s*gold\s*)?عيار\s*21\D{0,35}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
+        r"(?:local\s*gold\s*)?عيار\s*21\D{0,35}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
         r"(?:local\s*gold\s*21|21\s*[kK]|21k|c21)\D{0,45}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
-        r"(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)\D{0,30}(?:local\s*gold\s*21|عيار\s*21|21\s*[kK]|21k)",
+        r"(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)\D{0,35}(?:local\s*gold\s*21|عيار\s*21|21\s*[kK]|21k)",
     ]
     for pat in sell_patterns:
         for m in re.finditer(pat, s, flags=re.IGNORECASE):
             val = _clean_num(m.group(1))
-            if _is_plausible_21k(val):
+            if val is not None and 1500.0 <= val <= 25000.0:
                 return round(val, 2)
 
     buy_patterns = [
-        r"(?:الشراء|شراء|buy)\s*[:：]?\s*(?:local\s*gold\s*)?عيار\s*21\D{0,30}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
+        r"(?:الشراء|شراء|buy)\s*[:：]?\s*(?:local\s*gold\s*)?عيار\s*21\D{0,35}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
     ]
     for pat in buy_patterns:
         for m in re.finditer(pat, s, flags=re.IGNORECASE):
             val = _clean_num(m.group(1))
-            if _is_plausible_21k(val):
+            if val is not None and 1500.0 <= val <= 25000.0:
                 return round(val, 2)
 
     k24_patterns = [
-        r"(?:البيع|بيع|sell|الشراء|شراء|buy)?\s*[:：]?\s*(?:local\s*gold\s*)?(?:عيار\s*24|24\s*[kK]|24k)\D{0,30}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
+        r"(?:البيع|بيع|sell|الشراء|شراء|buy)?\s*[:：]?\s*(?:local\s*gold\s*)?(?:عيار\s*24|24\s*[kK]|24k)\D{0,35}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
     ]
     for pat in k24_patterns:
         for m in re.finditer(pat, s, flags=re.IGNORECASE):
             val24 = _clean_num(m.group(1))
             if val24 is not None and 2000.0 <= val24 <= 30000.0:
-                derived = round(val24 * (21.0 / 24.0), 2)
-                if _is_plausible_21k(derived):
-                    return derived
+                return round(val24 * (21.0 / 24.0), 2)
 
     return None
 
@@ -140,17 +138,30 @@ def _extract_21k_from_text(text: str) -> float | None:
             if val is not None:
                 return val
 
-    return _extract_21k_from_segment(cleaned_text)
+    val = _extract_21k_from_segment(cleaned_text)
+    if val is not None:
+        return val
+
+    norm_all = _normalize_digits(cleaned_text).lower()
+    if any(k in norm_all for k in ("البيع", "الشراء", "عيار", "21", "جنيه", "egp")):
+        nums: list[float] = []
+        for m in re.finditer(r"\b(\d{4}(?:[.,٬]\d{3})?(?:\.\d{1,2})?)\b", norm_all):
+            num = _clean_num(m.group(1))
+            if num is not None and 3500.0 <= num <= 9500.0:
+                nums.append(round(num, 2))
+        if nums:
+            return round(statistics.median(nums), 2)
+
+    return None
 
 
 def _extract_internal_24_to_21_ratio_val(text: str) -> float | None:
-    """إذا ذكرت رسالة تليجرام سعر عيار 24 وسعر 21 معاً وتحققت النسبة الداخلية (~1.1428)، نعيد سعر 21."""
     if not text:
         return None
     norm = re.sub(r"\s+", " ", _strip_contact_noise(_normalize_digits(text)))
 
-    m21 = re.search(r"عيار\s*21\D{0,25}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)", norm)
-    m24 = re.search(r"عيار\s*24\D{0,25}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)", norm)
+    m21 = re.search(r"عيار\s*21\D{0,30}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)", norm)
+    m24 = re.search(r"عيار\s*24\D{0,30}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)", norm)
     if not (m21 and m24):
         return None
 
@@ -158,7 +169,7 @@ def _extract_internal_24_to_21_ratio_val(text: str) -> float | None:
     v24 = _clean_num(m24.group(1))
     if v21 and v24 and v21 > 0:
         ratio = v24 / v21
-        if 1.11 <= ratio <= 1.18 and _is_plausible_21k(v21):
+        if 1.11 <= ratio <= 1.18 and 1500.0 <= v21 <= 25000.0:
             return round(v21, 2)
     return None
 
@@ -357,7 +368,7 @@ async def _fetch_elamana_preview_ocr_fallback() -> float | None:
             count = await cards.count()
             TG_PREVIEW_SHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
 
-            for idx in range(max(0, count - 2), count):
+            for idx in range(count - 1, max(-1, count - 5), -1):
                 card = cards.nth(idx)
                 card_txt = (await card.inner_text()) or ""
                 if _is_ad_only_message(card_txt):
@@ -469,7 +480,7 @@ async def _fetch_elamana_async() -> dict[str, Any]:
                 except Exception:
                     continue
 
-            preview_val = await asyncio.wait_for(_fetch_elamana_preview_ocr_fallback(), timeout=15)
+            preview_val = await asyncio.wait_for(_fetch_elamana_preview_ocr_fallback(), timeout=18)
             if preview_val is not None:
                 return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": preview_val, "ok": True, "error": None}
 
@@ -545,7 +556,7 @@ async def main() -> None:
     q_msa = fetch_msagold()
 
     era_task = asyncio.wait_for(_fetch_gold_era_async(), timeout=40)
-    tg_task = asyncio.wait_for(_fetch_elamana_async(), timeout=45)
+    tg_task = asyncio.wait_for(_fetch_elamana_async(), timeout=50)
     results = await asyncio.gather(era_task, tg_task, return_exceptions=True)
 
     q_era = (
@@ -572,13 +583,15 @@ async def main() -> None:
     anchors = web_anchors if web_anchors else ([cache_val] if cache_fresh and cache_val is not None else [])
 
     if q_tg["ok"] and isinstance(q_tg["karat_21"], (int, float)):
+        raw_tg_val = float(q_tg["karat_21"])
         norm_val, norm_tag, reject_reason = _normalize_tg_to_21k_with_anchor(
-            float(q_tg["karat_21"]), anchors, rel_tol=0.06
+            raw_tg_val, anchors, rel_tol=0.06
         )
         if norm_val is not None:
             q_tg = {
                 **q_tg,
                 "karat_21": norm_val,
+                "raw_karat_21": raw_tg_val,
                 "tg_norm_mode": norm_tag,
                 "tg_anchor_source": anchor_source,
                 "error": None,
@@ -587,6 +600,7 @@ async def main() -> None:
             q_tg = {
                 **q_tg,
                 "karat_21": None,
+                "raw_karat_21": raw_tg_val,
                 "ok": False,
                 "tg_norm_mode": None,
                 "tg_anchor_source": anchor_source,
