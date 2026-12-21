@@ -1,20 +1,31 @@
 {
-  "updated_at": "2026-12-21T19:43:22.900617+00:00",
+  "updated_at": "2026-12-21T20:31:23.922048+00:00",
   "indicative_only": true,
   "source_mode": "local_trimmed_mean",
   "anchor_source": "web_median",
-  "sources_ok": 8,
+  "sources_ok": 2,
   "sources_total": 9,
   "global_ref_21": null,
+  "global_ref_meta": {
+    "ok": false,
+    "expected_21k": null,
+    "spot_usd_oz": null,
+    "usd_egp": 54.090705,
+    "spot_src": null,
+    "fx_src": "er_api",
+    "errors": [
+      "stooq:HTTPError:HTTP Error 404: Not Found"
+    ]
+  },
   "spread_pct": null,
   "prices": {
-    "24": 6620.29,
-    "22": 6068.6,
-    "21": 5792.75,
-    "18": 4965.21,
-    "14": 3861.83,
-    "gold_pound_8g_21": 46342.0,
-    "ounce_24_gram_equiv": 205914.04
+    "24": 6568.57,
+    "22": 6021.19,
+    "21": 5747.5,
+    "18": 4926.43,
+    "14": 3831.67,
+    "gold_pound_8g_21": 45980.0,
+    "ounce_24_gram_equiv": 204305.36
   },
   "debug_quotes": [
     {
@@ -27,30 +38,24 @@
     {
       "source": "msagold",
       "url": "https://msagold.com/",
-      "karat_21": 6514.29,
+      "karat_21": 5725.0,
       "ok": true,
       "error": null
     },
     {
       "source": "gold_era",
       "url": "https://gold-era.eg/gold-price/",
-      "karat_21": 5960.95,
-      "ok": true,
-      "error": null
+      "karat_21": null,
+      "ok": false,
+      "error": "table_ocr_no_21k"
     },
     {
       "source": "elamana_telegram",
       "url": "https://t.me/elamanaAm",
       "tg_channel": "elamanaAm",
-      "tg_msg_id": 21973,
-      "karat_21": 5709.38,
-      "tg_extract_origin": "direct_21k_text",
-      "tg_price_side": "higher_of_pair",
-      "ok": true,
-      "error": null,
-      "raw_karat_21": 6525.0,
-      "tg_norm_mode": "derived_from_24k",
-      "tg_anchor_source": "web_median"
+      "karat_21": null,
+      "ok": false,
+      "error": "karat_21_not_found_in_tg"
     },
     {
       "source": "omar_reda_telegram",
@@ -58,63 +63,39 @@
       "tg_channel": "Omar_Reda_jewelery",
       "karat_21": null,
       "ok": false,
-      "error": "isolated_err:"
+      "error": "karat_21_not_found_in_tg"
     },
     {
       "source": "younan_telegram",
       "url": "https://t.me/younangold",
       "tg_channel": "younangold",
-      "tg_msg_id": 65338,
-      "karat_21": 5719.88,
-      "tg_extract_origin": "telethon_photo_ocr",
-      "tg_price_side": "higher_of_pair",
-      "ok": true,
-      "error": null,
-      "raw_karat_21": 6537.0,
-      "tg_norm_mode": "derived_from_24k",
-      "tg_anchor_source": "web_median"
+      "karat_21": null,
+      "ok": false,
+      "error": "karat_21_not_found_in_tg"
     },
     {
       "source": "mahmoud_heaba_telegram",
       "url": "https://t.me/mahmoudheaba",
       "tg_channel": "mahmoudheaba",
-      "tg_msg_id": 10088,
-      "karat_21": 5719.88,
-      "tg_extract_origin": "direct_21k_text",
-      "tg_price_side": "higher_of_pair",
-      "ok": true,
-      "error": null,
-      "raw_karat_21": 6537.0,
-      "tg_norm_mode": "derived_from_24k",
-      "tg_anchor_source": "web_median"
+      "karat_21": null,
+      "ok": false,
+      "error": "karat_21_not_found_in_tg"
     },
     {
       "source": "elsaadany_telegram",
       "url": "https://t.me/Elsaadanyjewellery",
       "tg_channel": "Elsaadanyjewellery",
-      "tg_msg_id": 5348,
-      "karat_21": 5749.62,
-      "tg_extract_origin": "direct_21k_text",
-      "tg_price_side": "higher_of_pair",
-      "ok": true,
-      "error": null,
-      "raw_karat_21": 6571.0,
-      "tg_norm_mode": "derived_from_24k",
-      "tg_anchor_source": "web_median"
+      "karat_21": null,
+      "ok": false,
+      "error": "karat_21_not_found_in_tg"
     },
     {
       "source": "selema_gold_telegram",
       "url": "https://t.me/selemagoldegypt",
       "tg_channel": "selemagoldegypt",
-      "tg_msg_id": 8047,
-      "karat_21": 5836.18,
-      "tg_extract_origin": "telethon_photo_ocr",
-      "tg_price_side": "higher_of_pair",
-      "ok": true,
-      "error": null,
-      "raw_karat_21": 6669.92,
-      "tg_norm_mode": "derived_from_24k",
-      "tg_anchor_source": "web_median"
+      "karat_21": null,
+      "ok": false,
+      "error": "karat_21_not_found_in_tg"
     }
   ]
 }
