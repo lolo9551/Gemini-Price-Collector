@@ -1,26 +1,26 @@
 {
-  "updated_at": "2026-12-21T18:36:02.504646+00:00",
+  "updated_at": "2026-12-21T19:22:30.520771+00:00",
   "indicative_only": true,
   "source_mode": "local_trimmed_mean",
-  "anchor_source": "web_median",
-  "sources_ok": 5,
+  "anchor_source": "fresh_cache",
+  "sources_ok": 6,
   "sources_total": 9,
   "global_ref_21": null,
   "spread_pct": null,
   "prices": {
-    "24": 6544.77,
-    "22": 5999.37,
-    "21": 5726.67,
-    "18": 4908.57,
-    "14": 3817.78,
-    "gold_pound_8g_21": 45813.36,
-    "ounce_24_gram_equiv": 203565.1
+    "24": 6541.01,
+    "22": 5995.92,
+    "21": 5723.38,
+    "18": 4905.75,
+    "14": 3815.59,
+    "gold_pound_8g_21": 45787.04,
+    "ounce_24_gram_equiv": 203448.15
   },
   "debug_quotes": [
     {
       "source": "goldbullioneg",
       "url": "https://goldbullioneg.com/",
-      "karat_21": 5720.0,
+      "karat_21": 5770.0,
       "ok": true,
       "error": null
     },
@@ -34,9 +34,9 @@
     {
       "source": "gold_era",
       "url": "https://gold-era.eg/gold-price/",
-      "karat_21": 5735.0,
-      "ok": true,
-      "error": null
+      "karat_21": null,
+      "ok": false,
+      "error": "isolated_err:TimeoutError"
     },
     {
       "source": "elamana_telegram",
@@ -48,47 +48,55 @@
       "error": null,
       "raw_karat_21": 6525.0,
       "tg_norm_mode": "derived_from_24k",
-      "tg_anchor_source": "web_median"
+      "tg_anchor_source": "fresh_cache"
     },
     {
       "source": "omar_reda_telegram",
       "url": "https://t.me/Omar_Reda_jewelery",
       "tg_channel": "Omar_Reda_jewelery",
-      "karat_21": null,
-      "ok": false,
-      "error": "isolated_err:"
+      "karat_21": 5705.0,
+      "tg_extract_origin": "telethon_photo_ocr",
+      "ok": true,
+      "error": null,
+      "raw_karat_21": 6520.0,
+      "tg_norm_mode": "derived_from_24k",
+      "tg_anchor_source": "fresh_cache"
     },
     {
       "source": "younan_telegram",
       "url": "https://t.me/younangold",
       "tg_channel": "younangold",
-      "karat_21": null,
-      "ok": false,
-      "error": "isolated_err:"
+      "karat_21": 5714.62,
+      "tg_extract_origin": "telethon_photo_ocr",
+      "ok": true,
+      "error": null,
+      "raw_karat_21": 6531.0,
+      "tg_norm_mode": "derived_from_24k",
+      "tg_anchor_source": "fresh_cache"
     },
     {
       "source": "mahmoud_heaba_telegram",
       "url": "https://t.me/mahmoudheaba",
       "tg_channel": "mahmoudheaba",
-      "karat_21": 5725.0,
+      "karat_21": 5719.88,
       "tg_extract_origin": "direct_21k_text",
       "ok": true,
       "error": null,
-      "raw_karat_21": 5725.0,
-      "tg_norm_mode": "direct_21k",
-      "tg_anchor_source": "web_median"
+      "raw_karat_21": 6537.0,
+      "tg_norm_mode": "derived_from_24k",
+      "tg_anchor_source": "fresh_cache"
     },
     {
       "source": "elsaadany_telegram",
       "url": "https://t.me/Elsaadanyjewellery",
       "tg_channel": "Elsaadanyjewellery",
-      "karat_21": 5750.0,
+      "karat_21": 5749.62,
       "tg_extract_origin": "direct_21k_text",
       "ok": true,
       "error": null,
-      "raw_karat_21": 5750.0,
-      "tg_norm_mode": "direct_21k",
-      "tg_anchor_source": "web_median"
+      "raw_karat_21": 6571.0,
+      "tg_norm_mode": "derived_from_24k",
+      "tg_anchor_source": "fresh_cache"
     },
     {
       "source": "selema_gold_telegram",
