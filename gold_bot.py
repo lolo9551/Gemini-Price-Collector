@@ -13,8 +13,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import io
-import urllib.error
 from PIL import Image, ImageEnhance, ImageOps
 import pytesseract
 
@@ -30,10 +28,9 @@ except Exception:  # pragma: no cover
     TelegramClient = None
     StringSession = None
 
-GOLDBULLION_URL = "https://goldbullioneg.com/%d8%a3%d8%b3%d8%b9%d8%a7%d8%b1-%d8%a7%d9%84%d8%b0%d9%87%d8%a8/"
+GOLDBULLION_URL = "https://goldbullioneg.com/"
 MSAGOLD_URL = "https://msagold.com/"
 GOLD_ERA_URL = "https://gold-era.eg/gold-price/"
-GOLDEN_CIRCLE_URL = "https://golden-circle.net/ar/prices"
 TROY_OUNCE_GRAMS = 31.1034768
 
 
@@ -89,12 +86,6 @@ TELEGRAM_SOURCES: tuple[TelegramSourceConfig, ...] = (
         entity="selemagoldegypt",
         photo_shot_path=Path("/tmp/selema_gold_tg.jpg"),
         preview_shot_path=Path("/tmp/selema_gold_preview.png"),
-    ),
-    TelegramSourceConfig(
-        name="mahmoud_tawfik_elsaigh_telegram",
-        entity="mahmoud_tawfik_elsaigh",
-        photo_shot_path=Path("/tmp/mahmoud_tawfik_tg.jpg"),
-        preview_shot_path=Path("/tmp/mahmoud_tawfik_preview.png"),
     ),
 )
 
@@ -324,19 +315,6 @@ def _extract_21k_candidates_from_segment(segment: str, expected_21k: float | Non
         return []
     s = re.sub(r"\s+", " ", _strip_contact_noise(_normalize_digits(segment))).strip()
 
-    sell_patterns = [
-        r"(?:البيع|بيع|sell)\s*[:\-]?\s*(?:local\s*gold\s*)?عيار\s*21\s*[:\-]?\s*(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
-        r"(?:البيع|بيع|sell)\s*[:\-]?\s*(?:local\s*gold\s*21|21\s*[kK]|21k|c21)\s*[:\-]?\s*(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
-    ]
-    for pat in sell_patterns:
-        m = re.search(pat, s, flags=re.IGNORECASE)
-        if m:
-            v = _clean_num(m.group(1))
-            if v is not None:
-                c, _ = _match_karat_to_expected(v, expected_21k, tol=GLOBAL_BAND_TOL)
-                if c is not None:
-                    return [c]
-
     row_patterns = [
         r"(?:local\s*gold\s*)?عيار\s*21([^\n|]{0,80})",
         r"(?:local\s*gold\s*21|21\s*[kK]|21k|c21)([^\n|]{0,80})",
@@ -379,7 +357,7 @@ def _extract_21k_from_text(
 
     for line in cleaned_text.splitlines():
         norm_line = _normalize_digits(line)
-        if any(k in norm_line.lower() for k in ("21", "24", "عيار", "local gold", "sell", "buy", "egp", "جنيه")):
+        if any(k in norm_line.lower() for k in ("21", "24", "عيار", "sell", "buy", "egp", "جنيه")):
             line_candidates.extend(_extract_21k_candidates_from_segment(line, expected_21k))
 
     if line_candidates:
@@ -482,70 +460,19 @@ def _strip_tags(html: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
-def _extract_goldbullion_21k_from_html(html: str, expected_21k: float | None = None) -> float | None:
-    """Extract 21K price from Gold Bullion EG HTML table rows first, then text fallback."""
-    rows = re.findall(r"<tr[^>]*>(.*?)</tr>", html, flags=re.S | re.I)
-    for row in rows:
-        cells = [
-            re.sub(r"\s+", " ", _normalize_digits(_strip_tags(c))).strip()
-            for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, flags=re.S | re.I)
-        ]
-        if not cells:
-            continue
-        joined = " | ".join(cells)
-        if "21" in joined and ("عيار" in joined or "ذهب" in joined or "21k" in joined.lower()):
-            nums: list[float] = []
-            for c in cells:
-                for m in re.finditer(r"\b(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)\b", c):
-                    v = _clean_num(m.group(1))
-                    if v is not None and 4200.0 <= v <= 6500.0:
-                        nums.append(round(v, 2))
-            if nums:
-                if expected_21k:
-                    near = [n for n in nums if abs(n - expected_21k) / expected_21k <= GLOBAL_BAND_TOL]
-                    if near:
-                        return max(near)
-                # Prefer the lower/sell-side value if a close pair is present, else max
-                s_nums = sorted(nums)
-                if len(s_nums) >= 2 and (s_nums[1] - s_nums[0]) <= 120:
-                    return s_nums[0]
-                return max(nums)
-
-    text = _strip_tags(html)
-    return _extract_21k_from_text(text, expected_21k=expected_21k)
-
-
 def fetch_goldbullioneg(expected_21k: float | None = None) -> dict[str, Any]:
-    urls = (GOLDBULLION_URL, "https://goldbullioneg.com/")
-    last_err = "21k_not_found"
-    for url in urls:
-        try:
-            html = _fetch_html(url)
-            val = _extract_goldbullion_21k_from_html(html, expected_21k=expected_21k)
-            if val is not None:
-                logger.info("[goldbullioneg] extracted 21K = %.2f from %s", val, url)
-                return {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": val, "ok": True, "error": None}
-        except Exception as exc:
-            last_err = _fmt_exc(exc)
-            logger.warning("[goldbullioneg] fetch error (%s): %s", url, last_err)
-    return {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": None, "ok": False, "error": last_err}
-
-
-def fetch_golden_circle(expected_21k: float | None = None) -> dict[str, Any]:
     try:
-        html = _fetch_html(GOLDEN_CIRCLE_URL, timeout=15, retries=1)
-        val = _extract_goldbullion_21k_from_html(html, expected_21k=expected_21k)
-        if val is None:
-            text = _strip_tags(html)
-            val = _extract_21k_from_text(text, expected_21k=expected_21k, allow_loose_fallback=True)
+        html = _fetch_html(GOLDBULLION_URL)
+        text = _strip_tags(html)
+        val = _extract_21k_from_text(text, expected_21k=expected_21k)
         if val is not None:
-            logger.info("[golden_circle] extracted 21K = %.2f from %s", val, GOLDEN_CIRCLE_URL)
-            return {"source": "golden_circle", "url": GOLDEN_CIRCLE_URL, "karat_21": val, "ok": True, "error": None}
-        return {"source": "golden_circle", "url": GOLDEN_CIRCLE_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
+            logger.info("[goldbullioneg] extracted 21K = %.2f from %s", val, GOLDBULLION_URL)
+            return {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": val, "ok": True, "error": None}
+        return {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
     except Exception as exc:
         err_txt = _fmt_exc(exc)
-        logger.warning("[golden_circle] fetch error: %s", err_txt)
-        return {"source": "golden_circle", "url": GOLDEN_CIRCLE_URL, "karat_21": None, "ok": False, "error": err_txt}
+        logger.warning("[goldbullioneg] fetch error: %s", err_txt)
+        return {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": None, "ok": False, "error": err_txt}
 
 
 def fetch_msagold(expected_21k: float | None = None) -> dict[str, Any]:
@@ -588,13 +515,10 @@ async def _fetch_msagold_playwright_fallback(expected_21k: float | None = None) 
                 pass
 
             rows_text = await page.evaluate(
-                    """() => {
-                        const rows = Array.from(document.querySelectorAll('table tr, [role="row"], .price-row, .gold-row'));
-                        const tableLines = rows.map(r => (r.innerText || '').replace(/\t+/g, ' | ').trim()).filter(Boolean);
-                        const bodyTxt = (document.body && document.body.innerText) ? document.body.innerText : '';
-                        return tableLines.join('\n') + '\n' + bodyTxt;
-                    }"""
-                )
+                """() => Array.from(document.querySelectorAll('table tr'))
+                    .map(r => (r.innerText || '').replace(/\\t+/g, ' | ').trim())
+                    .join('\\n')"""
+            )
             val = _extract_21k_from_text(rows_text, expected_21k=expected_21k)
             if val is not None:
                 logger.info("[msagold:playwright] extracted 21K = %.2f", val)
@@ -653,230 +577,193 @@ def _prepare_ocr_variant(img: Image.Image, mode: str) -> Image.Image:
     return img.convert("L")
 
 
-
-COLLECTOR_GRID_W = 10
-COLLECTOR_GRID_H = 14
-COLLECTOR_WIDE = 900
-COLLECTOR_SHAPES_BLACK: tuple[tuple[str, float, str], ...] = (
-    ("0", 0.655, "00378973001489999951289954898369960049967994002898898300189999820017998982001799898200189979940028986996004995289943898314898899510036997400"),
-    ("1", 0.628, "0002897100125899820069999982009987998200662289820000028982000002898200000289820000028982000002898200133589953238899999883899999998"),
-    ("2", 0.695, "00478883001499999941289844898249930049942651003994010000598300000289710000279930000389830000389830000389973222289999888877999999997"),
-    ("3", 0.674, "01478874101699889962499633699448710028951210003894000046896200028998200001689962000000389644200007999961001898699522699627998899720157898510"),
-    ("4", 0.748, "00000588200000489830000179983000049998300018879830017952883004981288301795028830598103993089988899969999999999354557997300000399300000028820"),
-    ("5", 0.688, "17999999612899999961289622221028930000003894222000499999984159998899833664125997000000189822100017988861002797799633699537998899520168998510"),
-    ("6", 0.694, "00268974100389999951179853798349950016736983000000898356641099999999619998758995898300189879810008995994001898289832599603898889620037998510"),
-    ("7", 0.721, "89999999978999999999222222599700000058940000017972000004993000001797100000489410000189810000049940000017981000003994000001797200000299300000"),
-    ("8", 0.681, "00589984101599879961389621599339930029952894003993169866896101899999201599889951698500299699600007998972000798599622699727998899630158998510"),
-    ("9", 0.699, "01689862002699889830699524897299610049949960001896997200399759974689982799999999005765289700000028965630004994798424897237987898300268986200"),
-)
+def _goldbot_image_regions(base: Image.Image, channel_name: str) -> list[tuple[str, Image.Image]]:
+    """Small bounded set of table crops for reliable runtime on Telegram polling."""
+    w, h = base.size
+    if w / max(h, 1) > 1.15:
+        return [("left_table", base.crop((0, 0, int(w * .54), h))),
+                ("right_table", base.crop((int(w * .46), 0, w, h)))]
+    return [("upper_table", base.crop((0, 0, w, int(h * .76)))),
+            ("middle_table", base.crop((0, int(h * .14), w, int(h * .90))))]
 
 
-def _karats_agree(g21: float, other_val: float, karat: int) -> bool:
-    if karat <= 0 or g21 <= 0 or other_val <= 0:
-        return True
-    return abs((other_val * 21.0 / karat) / g21 - 1.0) <= 0.03
-
-
-def _collector_blobs(mask: bytearray, width: int, height: int) -> list[list[Any]]:
-    seen = bytearray(mask)
-    out: list[list[Any]] = []
-    n_pix = len(seen)
-    for start in range(n_pix):
-        if not seen[start]:
-            continue
-        seen[start] = 0
-        stack = [start]
-        dots: list[int] = []
-        while stack:
-            p = stack.pop()
-            dots.append(p)
-            x = p % width
-            for q in (p - width, p + width, p - 1 if x else -1, p + 1 if x < width - 1 else -1):
-                if 0 <= q < n_pix and seen[q]:
-                    seen[q] = 0
-                    stack.append(q)
-        if 6 <= len(dots) <= 4500:
-            xs = [p % width for p in dots]
-            ys = [p // width for p in dots]
-            out.append([min(xs), min(ys), max(xs) + 1, max(ys) + 1, dots])
-    return out
-
-
-def _collector_shape(blob: list[Any], width: int) -> list[int]:
-    x0, y0, x1, y1, dots = blob
-    w = max(1, x1 - x0)
-    h = max(1, y1 - y0)
-    full = {(p % width - x0, p // width - y0): 1 for p in dots}
-    out: list[int] = []
-    for gy in range(COLLECTOR_GRID_H):
-        for gx in range(COLLECTOR_GRID_W):
-            hit = 0
-            for sy in range(3):
-                for sx in range(3):
-                    px = int((gx + (sx + 0.5) / 3.0) * w / COLLECTOR_GRID_W)
-                    py = int((gy + (sy + 0.5) / 3.0) * h / COLLECTOR_GRID_H)
-                    hit += full.get((px, py), 0)
-            out.append(hit)
-    return out
-
-
-def _collector_digit(blob: list[Any], width: int) -> str:
-    s = _collector_shape(blob, width)
-    wide = (blob[2] - blob[0]) / max(1, (blob[3] - blob[1]))
-    near: dict[str, float] = {}
-    for d, ratio, saved in COLLECTOR_SHAPES_BLACK:
-        far = sum(abs(a - int(b)) for a, b in zip(s, saved)) / (9.0 * len(s)) + abs(wide - ratio) * 0.5
-        near[d] = min(far, near.get(d, 9.0))
-    ranked = sorted((v, k) for k, v in near.items())
-    if len(ranked) < 2:
-        return "?"
-    (best, d), (second, _) = ranked[0], ranked[1]
-    return d if best < 0.24 and (second - best) > 0.012 else "?"
-
-
-def _collector_grid_ocr(img_path: Path, expected_21k: float | None = None) -> float | None:
-    """Collector.py-inspired connected-component digit matcher for clean table cards."""
+def _goldbot_tsv_rows(proc: Image.Image, lang: str, psm: int) -> list[dict[str, Any]]:
+    """Read word boxes, then group numeric tokens by visual text line."""
     try:
-        img = Image.open(img_path).convert("RGB")
-        if img.width <= 0 or img.height <= 0:
-            return None
-        ratio = img.width / img.height
-        if not (0.35 < ratio < 2.8):
-            return None
-        new_h = max(1, round(img.height * COLLECTOR_WIDE / img.width))
-        img = img.resize((COLLECTOR_WIDE, new_h), Image.Resampling.LANCZOS)
-        w, h = img.size
-        raw = img.tobytes()
-        px = list(zip(raw[::3], raw[1::3], raw[2::3]))
-
-        candidates: list[float] = []
-        for dark in (125, 100, 150, 80, 170):
-            mask = bytearray(1 if (r < dark and g < dark and b < dark) else 0 for r, g, b in px)
-            all_blobs = _collector_blobs(mask, w, h)
-            tall = [b for b in all_blobs if 0.014 * w < (b[3] - b[1]) < 0.085 * w and (b[2] - b[0]) < (b[3] - b[1])]
-            if not tall:
-                continue
-            lines: list[tuple[float, list[list[Any]]]] = []
-            for b in sorted(tall, key=lambda bl: (bl[1] + bl[3]) / 2.0):
-                mid = (b[1] + b[3]) / 2.0
-                if lines and abs(mid - lines[-1][0]) < (b[3] - b[1]) * 0.35:
-                    lines[-1][1].append(b)
-                else:
-                    lines.append((mid, [b]))
-            for _, line in lines:
-                line.sort(key=lambda bl: bl[0])
-                digits_txt = ""
-                last = None
-                for b in line:
-                    bh = b[3] - b[1]
-                    if last is not None:
-                        gap = b[0] - last[2]
-                        if gap > bh * 0.55:
-                            val = _clean_num(digits_txt)
-                            if val is not None:
-                                mapped, _ = _match_karat_to_expected(val, expected_21k, tol=GLOBAL_BAND_TOL)
-                                if mapped is not None:
-                                    candidates.append(mapped)
-                            digits_txt = ""
-                    digits_txt += _collector_digit(b, w)
-                    last = b
-                val = _clean_num(digits_txt)
-                if val is not None:
-                    mapped, _ = _match_karat_to_expected(val, expected_21k, tol=GLOBAL_BAND_TOL)
-                    if mapped is not None:
-                        candidates.append(mapped)
-        if candidates:
-            return statistics.median(candidates)
-        return None
-    except Exception:
-        return None
-
-
-def _fetch_tg_preview_photo_urls(entity: str, limit: int = 7) -> list[str]:
-    """Fetch recent photo URLs from public t.me/s/<entity> preview (collector.py pattern)."""
-    try:
-        html_txt = _fetch_html(f"https://t.me/s/{entity}", timeout=10, retries=0)
-        parts = re.split(r'(?=data-post=")', html_txt)[1:]
-        urls: list[str] = []
-        for part in reversed(parts[-25:]):
-            found = re.findall(
-                r"tgme_widget_message_photo_wrap[^>]*?background-image:\s*url\('([^']+)'\)",
-                part,
-            )
-            for u in found:
-                clean_u = u.replace("&amp;", "&").strip()
-                if clean_u and clean_u not in urls:
-                    urls.append(clean_u)
-                    if len(urls) >= limit:
-                        return urls
-        return urls
+        data = pytesseract.image_to_data(
+            proc, lang=lang, config=f"--oem 3 --psm {psm} -c preserve_interword_spaces=1",
+            output_type=pytesseract.Output.DICT,
+        )
     except Exception:
         return []
+    groups: dict[tuple[int, int, int], list[dict[str, Any]]] = {}
+    n = len(data.get("text", []))
+    for i in range(n):
+        word = (data["text"][i] or "").strip()
+        if not word:
+            continue
+        try:
+            conf = float(data["conf"][i])
+        except Exception:
+            conf = -1
+        if conf < 5:
+            continue
+        key = (int(data["block_num"][i]), int(data["par_num"][i]), int(data["line_num"][i]))
+        groups.setdefault(key, []).append({
+            "text": word, "x": int(data["left"][i]), "y": int(data["top"][i]),
+            "w": int(data["width"][i]), "h": int(data["height"][i]), "conf": conf,
+        })
+    rows = []
+    for words in groups.values():
+        words.sort(key=lambda z: z["x"])
+        line = " ".join(z["text"] for z in words)
+        nums = []
+        for z in words:
+            raw = _normalize_digits(z["text"]).replace(",", "")
+            if re.fullmatch(r"\d{3,6}(?:\.\d{1,2})?", raw):
+                try:
+                    v = float(raw)
+                    if 3500 <= v <= 30000:
+                        nums.append((z["x"], v, z["conf"]))
+                except ValueError:
+                    pass
+        if nums:
+            rows.append({"y": sum(z["y"] + z["h"] / 2 for z in words) / len(words),
+                         "line": line, "nums": nums, "conf": sum(z["conf"] for z in words) / len(words)})
+    return sorted(rows, key=lambda r: r["y"])
+
+
+def _goldbot_geometry_candidates(proc: Image.Image, lang: str, psm: int,
+                                  expected_21k: float | None,
+                                  rows: list[dict[str, Any]] | None = None) -> list[tuple[float, float]]:
+    """Candidates from labelled 21K rows or three mutually consistent karat rows."""
+    rows = rows if rows is not None else _goldbot_tsv_rows(proc, lang, psm)
+    out: list[tuple[float, float]] = []
+    labelled: list[tuple[float, float]] = []
+    for row in rows:
+        line = _normalize_digits(row["line"]).lower()
+        # Require a standalone karat token; substring matching mistakes prices like 216x.
+        has_21_label = bool(re.search(r"(?<!\d)21(?!\d)", line)) or "عيار21" in line.replace(" ", "")
+        if has_21_label and row["nums"]:
+            vals = [v for _, v, _ in row["nums"]]
+            plausible = [v for v in vals if 4200 <= v <= 9000]
+            mapped = []
+            for v in plausible:
+                m, _ = _match_karat_to_expected(v, expected_21k)
+                if m is not None:
+                    mapped.append(m)
+            if mapped:
+                labelled.append((max(mapped), min(0.99, row["conf"] / 100)))
+    # Karat table: three consecutive rows, each with a buy/sell pair. The middle row is 21K.
+    pair_rows = []
+    for row in rows:
+        vals = sorted(v for _, v, _ in row["nums"] if 4200 <= v <= 9000)
+        # If twin tables were not split, keep only the two most coherent adjacent values.
+        if len(vals) >= 2:
+            pairs = []
+            for a, b in zip(vals, vals[1:]):
+                if 0 < b / a - 1 < 0.12:
+                    pairs.append((a, b))
+            if pairs:
+                pair_rows.append((row["y"], pairs, row["conf"]))
+    for i in range(len(pair_rows) - 2):
+        r24, r21, r18 = pair_rows[i:i+3]
+        # Use the pair with best cross-karat proportional fit.
+        for a24, b24 in r24[1]:
+            for a21, b21 in r21[1]:
+                for a18, b18 in r18[1]:
+                    err = max(abs(a24 / a21 - 24/21), abs(a18 / a21 - 18/21),
+                              abs(b24 / b21 - 24/21), abs(b18 / b21 - 18/21))
+                    if err < 0.025:
+                        mid = max(a21, b21)  # higher quote = customer pay side
+                        mapped, _ = _match_karat_to_expected(mid, expected_21k)
+                        if mapped is not None:
+                            conf = min(r24[2], r21[2], r18[2]) / 100
+                            out.append((mapped, min(.98, conf * (1 - err * 8))))
+    # A complete 24K/21K/18K table is stronger evidence than a possibly misread label.
+    return out if out else labelled
+
 
 def _smart_ocr_photo(img_path: Path, expected_21k: float | None = None, channel_name: str = "") -> dict[str, Any]:
-    """Lean multi-band OCR engine: fast eng pass first, eng+ara only when needed, with miss diagnostics."""
+    """Hybrid OCR: multi-region Tesseract + word geometry + consensus, optimized for price tables."""
     try:
-        base = Image.open(img_path)
+        with Image.open(img_path) as im:
+            base = im.convert("RGB")
         w, h = base.size
         if w < 10 or h < 10:
-            return {"text": "", "val": None, "origin": None, "band": None}
-
-        if channel_name == "younan_telegram":
-            bands = [
-                ("mid_18_65", 0.18, 0.65),
-                ("top_0_45", 0.0, 0.45),
-            ]
-        elif channel_name == "omar_reda_telegram":
-            bands = [
-                ("top_0_42", 0.0, 0.42),
-                ("mid_35_75", 0.35, 0.75),
-            ]
-        else:
-            bands = [
-                ("top_0_45", 0.0, 0.45),
-                ("full", 0.0, 1.0),
-            ]
-
-        sample_snippet = ""
-        for band_name, y0_r, y1_r in bands:
-            y0 = max(0, int(h * y0_r))
-            y1 = max(y0 + 1, int(h * y1_r))
-            crop = base.crop((0, y0, w, y1))
-
-            for mode in ("clean", "inverted"):
-                proc = _prepare_ocr_variant(crop, mode)
-                for lang in ("eng", "eng+ara"):
-                    try:
-                        txt = pytesseract.image_to_string(proc, config=f"--psm 6 -l {lang}")
-                    except Exception:
-                        continue
-                    if not txt:
-                        continue
-                    compact = " ".join(txt.split())
-                    if not sample_snippet and compact:
-                        sample_snippet = compact[:120]
-
-                    val = _extract_21k_from_text(txt, expected_21k=expected_21k, allow_loose_fallback=True)
+            return {"text": "", "val": None, "origin": None, "band": None, "confidence": 0.0}
+        # Upscale modest images before making regions; avoid huge memory growth.
+        if max(w, h) < 1300:
+            scale = min(2.2, 1300 / max(w, h))
+            base = base.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
+        votes: list[tuple[float, float, str, str]] = []
+        snippets: list[str] = []
+        regions = _goldbot_image_regions(base, channel_name)
+        # Two table regions, one OCR pass each. Retry with thresholding only after a complete miss.
+        for mode in ("clean",):
+            for region_name, region in regions:
+                proc = _prepare_ocr_variant(region, mode)
+                rows = _goldbot_tsv_rows(proc, "eng+ara", 6)
+                if not rows:
+                    continue
+                txt = "\n".join(row["line"] for row in rows)
+                if len(snippets) < 12:
+                    snippets.append(" ".join(txt.split())[:240])
+                val = _extract_21k_from_text(txt, expected_21k=expected_21k, allow_loose_fallback=False)
+                if val is not None:
+                    votes.append((val, .68, f"text:{region_name}:{mode}:tsv:eng+ara", txt))
+                for gv, gc in _goldbot_geometry_candidates(proc, "eng+ara", 6, expected_21k, rows):
+                    votes.append((gv, gc, f"geometry:{region_name}:{mode}:tsv:eng+ara", txt))
+        if not votes:
+            for region_name, region in regions[:1]:
+                proc = _prepare_ocr_variant(region, "binarized")
+                rows = _goldbot_tsv_rows(proc, "eng+ara", 6)
+                if rows:
+                    txt = "\n".join(row["line"] for row in rows)
+                    val = _extract_21k_from_text(txt, expected_21k=expected_21k, allow_loose_fallback=False)
                     if val is not None:
-                        return {
-                            "text": txt,
-                            "val": val,
-                            "origin": f"smart_ocr:{band_name}:{mode}:{lang}",
-                            "band": band_name,
-                        }
-
-        logger.info(
-            "[%s:smart_ocr_miss] file=%s size=%dx%d sample=%r",
-            channel_name or "tg",
-            img_path.name,
-            w,
-            h,
-            sample_snippet,
-        )
-        return {"text": sample_snippet, "val": None, "origin": None, "band": None}
+                        votes.append((val, .68, f"text:{region_name}:binarized:tsv:eng+ara", txt))
+                    for gv, gc in _goldbot_geometry_candidates(proc, "eng+ara", 6, expected_21k, rows):
+                        votes.append((gv, gc, f"geometry:{region_name}:binarized:tsv:eng+ara", txt))
+        if not votes:
+            return {"text": " | ".join(snippets[:4]), "val": None, "origin": None,
+                    "band": None, "confidence": 0.0}
+        # Cluster readings within 0.35%; require either repeated agreement or strong geometry.
+        clusters: list[list[tuple[float, float, str, str]]] = []
+        for vote in sorted(votes, key=lambda z: z[0]):
+            cluster = next((c for c in clusters if abs(vote[0] - statistics.median(x[0] for x in c)) /
+                            max(1.0, statistics.median(x[0] for x in c)) <= .0035), None)
+            (cluster if cluster is not None else clusters.append([vote]) or clusters[-1]).append(vote) if cluster is not None else None
+        if not clusters:
+            clusters = [[v] for v in votes]
+        ranked = []
+        for c in clusters:
+            distinct = len({x[2].split(":")[1] + ":" + x[2].split(":")[2] for x in c})
+            score = sum(x[1] for x in c) + min(distinct, 5) * .12
+            ranked.append((score, c))
+        ranked.sort(key=lambda z: z[0], reverse=True)
+        best_score, best = ranked[0]
+        val = round(statistics.median(x[0] for x in best), 2)
+        confidence = min(.99, best_score / 2.0)
+        # Disagreement is a reason to reject, not to select the first plausible number.
+        if len(ranked) > 1:
+            second = statistics.median(x[0] for x in ranked[1][1])
+            if abs(second - val) / max(val, 1) > .012 and len(best) < 2:
+                return {"text": " | ".join(snippets[:4]), "val": None, "origin": None,
+                        "band": None, "confidence": confidence, "ambiguous": True}
+        if len(best) < 2 and not any(x[2].startswith("geometry:") and x[1] >= .75 for x in best):
+            return {"text": " | ".join(snippets[:4]), "val": None, "origin": None,
+                    "band": None, "confidence": confidence, "ambiguous": True}
+        origins = sorted({x[2] for x in best})
+        chosen_text = next((x[3] for x in best if x[3]), "")
+        origin = "hybrid_table:" + ";".join(origins[:3])
+        logger.info("[%s:hybrid_ocr] value=%.2f votes=%d confidence=%.2f origin=%s",
+                    channel_name or "tg", val, len(best), confidence, origin[:220])
+        return {"text": chosen_text[:1200], "val": val, "origin": origin,
+                "band": "multi_region", "confidence": confidence, "votes": len(best)}
     except Exception as exc:
-        logger.info("[%s:smart_ocr_err] %s", channel_name or "tg", _fmt_exc(exc))
-        return {"text": "", "val": None, "origin": None, "band": None}
+        logger.info("[%s:hybrid_ocr_err] %s", channel_name or "tg", _fmt_exc(exc))
+        return {"text": "", "val": None, "origin": None, "band": None, "confidence": 0.0}
 
 
 def _ocr_karat_mid_crop_fast(img_path: Path, expected_21k: float | None = None) -> str:
@@ -934,18 +821,6 @@ def _ocr_table_fast(img_path: Path, expected_21k: float | None = None) -> str:
 
 
 async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, Any]:
-    # Fast HTTP pass first (English & Arabic pages sometimes render Local Gold 21 directly)
-    for url in (GOLD_ERA_URL, "https://gold-era.eg/ar/gold-price/"):
-        try:
-            html_txt = await asyncio.to_thread(_fetch_html, url, 10, 0)
-            txt = _strip_tags(html_txt)
-            val = _extract_21k_from_text(txt, expected_21k=expected_21k, allow_loose_fallback=True)
-            if val is not None:
-                logger.info("[gold_era:http] extracted 21K = %.2f from %s", val, url)
-                return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
-        except Exception:
-            continue
-
     if async_playwright is None:
         return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": "playwright_not_installed"}
 
@@ -966,28 +841,22 @@ async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, 
 
             await page.goto(GOLD_ERA_URL, wait_until="domcontentloaded", timeout=20000)
             try:
-                await page.wait_for_selector("table, [class*='price'], [class*='gold']", timeout=7000)
+                await page.wait_for_selector("table", timeout=6000)
             except Exception:
                 pass
 
-            for _ in range(3):
+            for _ in range(2):
                 rows_text = await page.evaluate(
                     """() => {
-                        const rows = Array.from(document.querySelectorAll('table tr, [role="row"], .price-row, .gold-row'));
-                        const tableLines = rows.map(r => (r.innerText || '').replace(/\t+/g, ' | ').trim()).filter(Boolean);
-                        return tableLines.join('\n');
+                        const rows = Array.from(document.querySelectorAll('table tr'));
+                        return rows.map(r => (r.innerText || '').replace(/\\t+/g, ' | ').trim()).join('\\n');
                     }"""
                 )
-                val = _extract_goldbullion_21k_from_html(
-                    "".join(f"<tr><td>{ln}</td></tr>" for ln in rows_text.splitlines()),
-                    expected_21k=expected_21k,
-                )
-                if val is None:
-                    val = _extract_21k_from_text(rows_text, expected_21k=expected_21k, allow_loose_fallback=False)
+                val = _extract_21k_from_text(rows_text, expected_21k=expected_21k)
                 if val is not None:
                     logger.info("[gold_era:dom_table] extracted 21K = %.2f", val)
                     return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
-                await page.wait_for_timeout(900)
+                await page.wait_for_timeout(800)
 
             SHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
             table_loc = page.locator("table").first
@@ -997,31 +866,8 @@ async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, 
             else:
                 await page.screenshot(path=str(SHOT_PATH), full_page=False)
 
-        # Try clean crop + inverted crop for Gold Era's dark table ("Local Gold 21" -> 5,735)
-        def _ocr_gold_era_img(path: Path) -> float | None:
-            try:
-                base = Image.open(path).convert("L")
-                w, h = base.size
-                if w < 10 or h < 10:
-                    return None
-                variants = []
-                up = base.resize((w * 2, h * 2), Image.Resampling.LANCZOS) if max(w, h) < 1600 else base
-                variants.append(ImageEnhance.Contrast(ImageOps.autocontrast(up)).enhance(1.8))
-                variants.append(ImageOps.autocontrast(ImageOps.invert(up)))
-                for v_img in variants:
-                    for psm in (6, 4):
-                        try:
-                            txt = pytesseract.image_to_string(v_img, config=f"--psm {psm} -l eng", timeout=4)
-                        except Exception:
-                            continue
-                        val = _extract_21k_from_text(txt, expected_21k=expected_21k, allow_loose_fallback=True)
-                        if val is not None:
-                            return val
-                return None
-            except Exception:
-                return None
-
-        val = await asyncio.to_thread(_ocr_gold_era_img, SHOT_PATH)
+        ocr_text = await asyncio.to_thread(_ocr_table_fast, SHOT_PATH, expected_21k)
+        val = _extract_21k_from_text(ocr_text, expected_21k=expected_21k)
         if val is not None:
             logger.info("[gold_era:table_ocr] extracted 21K = %.2f", val)
             return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
@@ -1067,19 +913,11 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None) -> list
             err_txt = _fmt_exc(exc)
             return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": f"isolated_err:{err_txt}"}
 
-    async def _safe_golden_circle() -> dict[str, Any]:
-        try:
-            return await asyncio.wait_for(asyncio.to_thread(fetch_golden_circle, expected_21k), timeout=25)
-        except Exception as exc:
-            err_txt = _fmt_exc(exc)
-            return {"source": "golden_circle", "url": GOLDEN_CIRCLE_URL, "karat_21": None, "ok": False, "error": f"isolated_err:{err_txt}"}
-
-    gathered = await asyncio.gather(_safe_bullion(), _safe_msa(), _safe_era(), _safe_golden_circle(), return_exceptions=True)
+    gathered = await asyncio.gather(_safe_bullion(), _safe_msa(), _safe_era(), return_exceptions=True)
     defaults = [
         ("goldbullioneg", GOLDBULLION_URL),
         ("msagold", MSAGOLD_URL),
         ("gold_era", GOLD_ERA_URL),
-        ("golden_circle", GOLDEN_CIRCLE_URL),
     ]
     out: list[dict[str, Any]] = []
     for (name, url), item in zip(defaults, gathered):
@@ -1147,7 +985,7 @@ async def _fetch_telegram_channel_async(
                 recency_bonus = max(0.0, 25.0 - (idx * 0.4))
                 total_score = sig_score * 2.5 + recency_bonus
                 candidates.append((total_score, msg_id, val, origin))
-            elif getattr(msg, "photo", None) is not None and len(photo_msgs) < 7:
+            if getattr(msg, "photo", None) is not None and len(photo_msgs) < 12:
                 photo_msgs.append((idx, msg))
 
         # Second pass on text messages with loose fallback so channels don't get stuck on OCR
@@ -1171,7 +1009,8 @@ async def _fetch_telegram_channel_async(
                     recency_bonus = max(0.0, 25.0 - (idx * 0.4))
                     candidates.append((sig_score * 2.5 + recency_bonus, msg_id, val, origin))
 
-        if candidates:
+        image_priority_channels = ("omar_reda_telegram", "younan_telegram", "mahmoud_heaba_telegram")
+        if candidates and cfg.name not in image_priority_channels:
             candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
             best_score, best_msg_id, best_val, best_origin = candidates[0]
             logger.info(
@@ -1195,39 +1034,10 @@ async def _fetch_telegram_channel_async(
                 "error": None,
             }
 
-        if cfg.name in ("omar_reda_telegram", "younan_telegram"):
-            preview_urls = await asyncio.to_thread(_fetch_tg_preview_photo_urls, cfg.entity, 5)
-            for p_idx, p_url in enumerate(preview_urls[:3]):
-                try:
-                    req = urllib.request.Request(p_url, headers={"User-Agent": "Mozilla/5.0"})
-                    with urllib.request.urlopen(req, timeout=5) as resp:
-                        raw_img = resp.read(3_000_000)
-                    tmp_p = cfg.photo_shot_path.parent / f"{cfg.name}_prev_{p_idx}.jpg"
-                    tmp_p.parent.mkdir(parents=True, exist_ok=True)
-                    tmp_p.write_bytes(raw_img)
-                    try:
-                        grid_val = await asyncio.to_thread(_collector_grid_ocr, tmp_p, expected_21k)
-                        if grid_val is not None:
-                            logger.info("[%s:preview_grid] extracted 21K = %.2f (idx=%d)", cfg.name, grid_val, p_idx)
-                            return {
-                                "source": cfg.name,
-                                "url": cfg.url,
-                                "tg_channel": cfg.entity,
-                                "karat_21": grid_val,
-                                "tg_extract_origin": "collector_preview_grid",
-                                "tg_price_side": "higher_of_pair",
-                                "ok": True,
-                                "error": None,
-                            }
-                    finally:
-                        _safe_unlink(tmp_p)
-                except Exception:
-                    continue
-
-        if photo_msgs and (text_msgs_count < 10 or cfg.name in ("omar_reda_telegram", "younan_telegram")):
+        if photo_msgs and (text_msgs_count < 10 or cfg.name in ("omar_reda_telegram", "younan_telegram", "mahmoud_heaba_telegram")):
             cfg.photo_shot_path.parent.mkdir(parents=True, exist_ok=True)
             ocr_deadline = time.monotonic() + 20.0
-            for idx, msg in photo_msgs[:7]:
+            for idx, msg in photo_msgs[:10]:
                 if time.monotonic() >= ocr_deadline:
                     break
                 downloaded_path: Path | None = None
@@ -1262,6 +1072,8 @@ async def _fetch_telegram_channel_async(
                                 "tg_msg_id": msg_id,
                                 "karat_21": val,
                                 "tg_extract_origin": origin,
+                                "tg_ocr_confidence": ocr_res.get("confidence"),
+                                "tg_ocr_votes": ocr_res.get("votes", 0),
                                 "tg_price_side": "higher_of_pair",
                                 "ok": True,
                                 "error": None,
@@ -1272,6 +1084,19 @@ async def _fetch_telegram_channel_async(
                     _safe_unlink(cfg.photo_shot_path)
                     if downloaded_path is not None:
                         _safe_unlink(downloaded_path)
+
+        # Image-first channels fall back to caption/text only when table reading fails.
+        if candidates:
+            candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            best_score, best_msg_id, best_val, best_origin = candidates[0]
+            logger.info("[%s] image OCR missed; using text fallback %.2f (msg_id=%d)",
+                        cfg.name, best_val, best_msg_id)
+            return {
+                "source": cfg.name, "url": cfg.url, "tg_channel": cfg.entity,
+                "tg_msg_id": best_msg_id, "karat_21": best_val,
+                "tg_extract_origin": "text_fallback:" + best_origin,
+                "tg_price_side": "higher_of_pair", "ok": True, "error": None,
+            }
 
         logger.info(
             "[%s] no_21k (msgs=%d, text_msgs=%d, photos=%d)",
@@ -1505,7 +1330,6 @@ async def main(output_path: str | Path | None = None) -> None:
             {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": None, "ok": False, "error": err},
             {"source": "msagold", "url": MSAGOLD_URL, "karat_21": None, "ok": False, "error": err},
             {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": err},
-            {"source": "golden_circle", "url": GOLDEN_CIRCLE_URL, "karat_21": None, "ok": False, "error": err},
         ]
 
     if isinstance(tg_res, list):
@@ -1670,6 +1494,6 @@ def _parse_args() -> argparse.Namespace:
 if __name__ == "__main__":
     args = _parse_args()
     if args.check:
-        logger.info("gold_bot.py check OK (sources=%d telegram=%d)", 4 + len(TELEGRAM_SOURCES), len(TELEGRAM_SOURCES))
+        logger.info("gold_bot.py check OK (sources=%d telegram=%d)", 3 + len(TELEGRAM_SOURCES), len(TELEGRAM_SOURCES))
     else:
         run_bot(args.output)
