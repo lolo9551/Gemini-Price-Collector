@@ -33,6 +33,7 @@ except Exception:  # pragma: no cover
 GOLDBULLION_URL = "https://goldbullioneg.com/%d8%a3%d8%b3%d8%b9%d8%a7%d8%b1-%d8%a7%d9%84%d8%b0%d9%87%d8%a8/"
 MSAGOLD_URL = "https://msagold.com/"
 GOLD_ERA_URL = "https://gold-era.eg/gold-price/"
+GOLDEN_CIRCLE_URL = "https://golden-circle.net/ar/prices"
 TROY_OUNCE_GRAMS = 31.1034768
 
 
@@ -88,6 +89,12 @@ TELEGRAM_SOURCES: tuple[TelegramSourceConfig, ...] = (
         entity="selemagoldegypt",
         photo_shot_path=Path("/tmp/selema_gold_tg.jpg"),
         preview_shot_path=Path("/tmp/selema_gold_preview.png"),
+    ),
+    TelegramSourceConfig(
+        name="mahmoud_tawfik_elsaigh_telegram",
+        entity="mahmoud_tawfik_elsaigh",
+        photo_shot_path=Path("/tmp/mahmoud_tawfik_tg.jpg"),
+        preview_shot_path=Path("/tmp/mahmoud_tawfik_preview.png"),
     ),
 )
 
@@ -509,6 +516,23 @@ def fetch_goldbullioneg(expected_21k: float | None = None) -> dict[str, Any]:
             last_err = _fmt_exc(exc)
             logger.warning("[goldbullioneg] fetch error (%s): %s", url, last_err)
     return {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": None, "ok": False, "error": last_err}
+
+
+def fetch_golden_circle(expected_21k: float | None = None) -> dict[str, Any]:
+    try:
+        html = _fetch_html(GOLDEN_CIRCLE_URL, timeout=15, retries=1)
+        val = _extract_goldbullion_21k_from_html(html, expected_21k=expected_21k)
+        if val is None:
+            text = _strip_tags(html)
+            val = _extract_21k_from_text(text, expected_21k=expected_21k, allow_loose_fallback=True)
+        if val is not None:
+            logger.info("[golden_circle] extracted 21K = %.2f from %s", val, GOLDEN_CIRCLE_URL)
+            return {"source": "golden_circle", "url": GOLDEN_CIRCLE_URL, "karat_21": val, "ok": True, "error": None}
+        return {"source": "golden_circle", "url": GOLDEN_CIRCLE_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
+    except Exception as exc:
+        err_txt = _fmt_exc(exc)
+        logger.warning("[golden_circle] fetch error: %s", err_txt)
+        return {"source": "golden_circle", "url": GOLDEN_CIRCLE_URL, "karat_21": None, "ok": False, "error": err_txt}
 
 
 def fetch_msagold(expected_21k: float | None = None) -> dict[str, Any]:
@@ -1026,11 +1050,19 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None) -> list
             err_txt = _fmt_exc(exc)
             return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": f"isolated_err:{err_txt}"}
 
-    gathered = await asyncio.gather(_safe_bullion(), _safe_msa(), _safe_era(), return_exceptions=True)
+    async def _safe_golden_circle() -> dict[str, Any]:
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(fetch_golden_circle, expected_21k), timeout=25)
+        except Exception as exc:
+            err_txt = _fmt_exc(exc)
+            return {"source": "golden_circle", "url": GOLDEN_CIRCLE_URL, "karat_21": None, "ok": False, "error": f"isolated_err:{err_txt}"}
+
+    gathered = await asyncio.gather(_safe_bullion(), _safe_msa(), _safe_era(), _safe_golden_circle(), return_exceptions=True)
     defaults = [
         ("goldbullioneg", GOLDBULLION_URL),
         ("msagold", MSAGOLD_URL),
         ("gold_era", GOLD_ERA_URL),
+        ("golden_circle", GOLDEN_CIRCLE_URL),
     ]
     out: list[dict[str, Any]] = []
     for (name, url), item in zip(defaults, gathered):
@@ -1456,6 +1488,7 @@ async def main(output_path: str | Path | None = None) -> None:
             {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": None, "ok": False, "error": err},
             {"source": "msagold", "url": MSAGOLD_URL, "karat_21": None, "ok": False, "error": err},
             {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": err},
+            {"source": "golden_circle", "url": GOLDEN_CIRCLE_URL, "karat_21": None, "ok": False, "error": err},
         ]
 
     if isinstance(tg_res, list):
@@ -1620,6 +1653,6 @@ def _parse_args() -> argparse.Namespace:
 if __name__ == "__main__":
     args = _parse_args()
     if args.check:
-        logger.info("gold_bot.py check OK (sources=%d telegram=%d)", 3 + len(TELEGRAM_SOURCES), len(TELEGRAM_SOURCES))
+        logger.info("gold_bot.py check OK (sources=%d telegram=%d)", 4 + len(TELEGRAM_SOURCES), len(TELEGRAM_SOURCES))
     else:
         run_bot(args.output)
