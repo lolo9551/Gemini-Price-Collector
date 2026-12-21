@@ -126,7 +126,8 @@
       border-bottom: 1px solid var(--border);
       text-align: right;
     }
-    th { color: var(--muted); font-weight: 600; }
+    th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+    .nowrap { white-space: nowrap; }
     .ok { color: var(--ok); font-weight: 600; }
     .err { color: var(--err); font-weight: 600; }
     .warn { color: var(--gold); font-weight: 600; }
@@ -375,8 +376,8 @@
               <td><code>${q.source || "-"}</code></td>
               <td>${val !== null ? fmt(val, 1) : "—"}</td>
               <td>${diffText}</td>
-              <td class="muted">${fmtTime(updatedIso)}</td>
-              <td class="muted">${ageWeightText}</td>
+              <td class="muted nowrap">${fmtTime(updatedIso)}</td>
+              <td class="muted nowrap">${ageWeightText}</td>
               <td class="${statusClass}">${statusLabel}</td>
               <td class="muted">${noteText}</td>
             </tr>
