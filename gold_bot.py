@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import statistics
+import sys
 import time
 import urllib.request
 from dataclasses import dataclass
@@ -140,7 +141,7 @@ def _is_ad_only_message(text: str) -> bool:
     return "view group" in norm or "مجوهرات الأمانة" in norm
 
 
-def _fetch_json(url: str, headers: dict[str, str] | None = None, timeout: int = 10) -> dict[str, Any] | None:
+def _fetch_json(url: str, headers: dict[str, str] | None = None, timeout: int = 5) -> dict[str, Any] | None:
     try:
         req_headers = {
             "User-Agent": (
@@ -160,27 +161,33 @@ def _fetch_json(url: str, headers: dict[str, str] | None = None, timeout: int = 
 
 
 def _fetch_global_expected_21k() -> dict[str, Any]:
-    """Compute indicative 21K EGP/g from spot XAU/USD and USD/EGP."""
+    """Compute indicative 21K EGP/g from spot XAU/USD and USD/EGP with short timeouts."""
     spot_usd_oz: float | None = None
     usd_egp: float | None = None
     spot_src: str | None = None
     fx_src: str | None = None
+    errors: list[str] = []
 
     goldapi_key = (os.getenv("GOLDAPI_KEY") or "").strip()
     if goldapi_key:
         data = _fetch_json(
             "https://www.goldapi.io/api/XAU/USD",
             headers={"x-access-token": goldapi_key},
+            timeout=5,
         )
         if isinstance(data, dict) and isinstance(data.get("price"), (int, float)) and data["price"] > 1000:
             spot_usd_oz = float(data["price"])
             spot_src = "goldapi"
+        else:
+            errors.append("goldapi_miss")
 
     if spot_usd_oz is None:
-        # Stooq XAU/USD CSV fallback
         try:
-            req = urllib.request.Request("https://stooq.com/q/l/?s=xauusd&f=sd2t2ohlcv&h&e=csv")
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            req = urllib.request.Request(
+                "https://stooq.com/q/l/?s=xauusd&f=sd2t2ohlcv&h&e=csv",
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
                 lines = resp.read().decode("utf-8", errors="ignore").splitlines()
             if len(lines) >= 2:
                 parts = lines[1].split(",")
@@ -189,10 +196,10 @@ def _fetch_global_expected_21k() -> dict[str, Any]:
                     if val is not None and 1000.0 <= val <= 15000.0:
                         spot_usd_oz = val
                         spot_src = "stooq_xauusd"
-        except Exception:
-            pass
+        except Exception as exc:
+            errors.append(f"stooq:{_fmt_exc(exc)}")
 
-    fx_data = _fetch_json("https://api.frankfurter.dev/v1/latest?base=USD&symbols=EGP")
+    fx_data = _fetch_json("https://api.frankfurter.dev/v1/latest?base=USD&symbols=EGP", timeout=5)
     if isinstance(fx_data, dict):
         rates = fx_data.get("rates")
         if isinstance(rates, dict) and isinstance(rates.get("EGP"), (int, float)) and rates["EGP"] > 10:
@@ -200,7 +207,7 @@ def _fetch_global_expected_21k() -> dict[str, Any]:
             fx_src = "frankfurter"
 
     if usd_egp is None:
-        fx_alt = _fetch_json("https://open.er-api.com/v6/latest/USD")
+        fx_alt = _fetch_json("https://open.er-api.com/v6/latest/USD", timeout=5)
         if isinstance(fx_alt, dict):
             rates = fx_alt.get("rates")
             if isinstance(rates, dict) and isinstance(rates.get("EGP"), (int, float)) and rates["EGP"] > 10:
@@ -208,6 +215,7 @@ def _fetch_global_expected_21k() -> dict[str, Any]:
                 fx_src = "er_api"
 
     if spot_usd_oz is None or usd_egp is None:
+        logger.info("[global_ref] unavailable spot=%s fx=%s errs=%s", spot_usd_oz, usd_egp, errors)
         return {
             "ok": False,
             "expected_21k": None,
@@ -215,6 +223,7 @@ def _fetch_global_expected_21k() -> dict[str, Any]:
             "usd_egp": usd_egp,
             "spot_src": spot_src,
             "fx_src": fx_src,
+            "errors": errors,
         }
 
     expected_21k = round((spot_usd_oz / TROY_OUNCE_GRAMS) * usd_egp * (21.0 / 24.0), 2)
@@ -233,16 +242,16 @@ def _fetch_global_expected_21k() -> dict[str, Any]:
         "usd_egp": round(usd_egp, 4),
         "spot_src": spot_src,
         "fx_src": fx_src,
+        "errors": errors,
     }
 
 
 def _match_karat_to_expected(val: float, expected_21k: float | None, tol: float = GLOBAL_BAND_TOL) -> tuple[float | None, str | None]:
-    """Match a raw value to 21K scale (direct, 24K->21K, or 18K->21K) inside expected_21k +/- tol."""
     if not (1500.0 <= val <= 25000.0):
         return None, None
 
     if expected_21k is None or expected_21k <= 0:
-        if 4200.0 <= val <= 6150.0:
+        if 4200.0 <= val <= 6200.0:
             return round(val, 2), "unanchored_21k"
         return None, None
 
@@ -251,7 +260,6 @@ def _match_karat_to_expected(val: float, expected_21k: float | None, tol: float 
         (round(val * (21.0 / 24.0), 2), "derived_from_24k"),
         (round(val * (21.0 / 18.0), 2), "derived_from_18k"),
     ]
-    # Prefer direct 21K if both direct and derived fall inside the band
     for cand, tag in candidates:
         if abs(cand - expected_21k) / expected_21k <= tol:
             return cand, tag
@@ -277,7 +285,6 @@ def _pick_higher_of_pair_in_segment(segment: str, expected_21k: float | None) ->
         if c is not None:
             mapped.append(c)
     if mapped:
-        # Disregard the smallest number when a buy/sell pair is present
         return max(mapped)
     return None
 
@@ -301,7 +308,6 @@ def _extract_21k_candidates_from_segment(segment: str, expected_21k: float | Non
     if found:
         return found
 
-    # Fallback: 24K row converted to 21K and checked against expected band
     k24_patterns = [
         r"(?:local\s*gold\s*)?(?:عيار\s*24|24\s*[kK]|24k)([^\n|]{0,80})",
     ]
@@ -379,7 +385,7 @@ def _normalize_tg_to_21k_with_anchor(
     return None, None, "outlier_rejected"
 
 
-def _fetch_html(url: str, timeout: int = 18, retries: int = 2) -> str:
+def _fetch_html(url: str, timeout: int = 15, retries: int = 1) -> str:
     last_exc: Exception | None = None
     for attempt in range(retries + 1):
         try:
@@ -399,7 +405,7 @@ def _fetch_html(url: str, timeout: int = 18, retries: int = 2) -> str:
         except Exception as exc:
             last_exc = exc
             if attempt < retries:
-                time.sleep(1.2 * (attempt + 1))
+                time.sleep(1.0)
     raise last_exc or RuntimeError(f"failed to fetch {url}")
 
 
@@ -456,10 +462,10 @@ async def _fetch_msagold_playwright_fallback(expected_21k: float | None = None) 
                 viewport={"width": 1366, "height": 900},
             )
             page = await context.new_page()
-            page.set_default_timeout(20000)
-            await page.goto(MSAGOLD_URL, wait_until="domcontentloaded", timeout=25000)
+            page.set_default_timeout(15000)
+            await page.goto(MSAGOLD_URL, wait_until="domcontentloaded", timeout=20000)
             try:
-                await page.wait_for_selector("table tr", timeout=10000)
+                await page.wait_for_selector("table tr", timeout=8000)
             except Exception:
                 pass
 
@@ -531,11 +537,11 @@ async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, 
                 viewport={"width": 1366, "height": 900},
             )
             page = await context.new_page()
-            page.set_default_timeout(20000)
+            page.set_default_timeout(15000)
 
-            await page.goto(GOLD_ERA_URL, wait_until="domcontentloaded", timeout=25000)
+            await page.goto(GOLD_ERA_URL, wait_until="domcontentloaded", timeout=20000)
             try:
-                await page.wait_for_selector("table", timeout=8000)
+                await page.wait_for_selector("table", timeout=6000)
             except Exception:
                 pass
 
@@ -550,7 +556,7 @@ async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, 
                 if val is not None:
                     logger.info("[gold_era:dom_table] extracted 21K = %.2f", val)
                     return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
-                await page.wait_for_timeout(1000)
+                await page.wait_for_timeout(800)
 
             SHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
             table_loc = page.locator("table").first
@@ -583,18 +589,18 @@ async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, 
 async def _fetch_web_sources_isolated(expected_21k: float | None = None) -> list[dict[str, Any]]:
     async def _safe_bullion() -> dict[str, Any]:
         try:
-            return await asyncio.wait_for(asyncio.to_thread(fetch_goldbullioneg, expected_21k), timeout=40)
+            return await asyncio.wait_for(asyncio.to_thread(fetch_goldbullioneg, expected_21k), timeout=30)
         except Exception as exc:
             err_txt = _fmt_exc(exc)
             return {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": None, "ok": False, "error": f"isolated_err:{err_txt}"}
 
     async def _safe_msa() -> dict[str, Any]:
         try:
-            res = await asyncio.wait_for(asyncio.to_thread(fetch_msagold, expected_21k), timeout=30)
+            res = await asyncio.wait_for(asyncio.to_thread(fetch_msagold, expected_21k), timeout=25)
             if res.get("ok"):
                 return res
             if res.get("error") == "21k_not_found":
-                return await asyncio.wait_for(_fetch_msagold_playwright_fallback(expected_21k), timeout=35)
+                return await asyncio.wait_for(_fetch_msagold_playwright_fallback(expected_21k), timeout=25)
             return res
         except Exception as exc:
             err_txt = _fmt_exc(exc)
@@ -602,7 +608,7 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None) -> list
 
     async def _safe_era() -> dict[str, Any]:
         try:
-            return await asyncio.wait_for(_fetch_gold_era_async(expected_21k), timeout=45)
+            return await asyncio.wait_for(_fetch_gold_era_async(expected_21k), timeout=35)
         except Exception as exc:
             err_txt = _fmt_exc(exc)
             return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": f"isolated_err:{err_txt}"}
@@ -642,15 +648,15 @@ async def _fetch_telegram_preview_ocr_fallback(
                 viewport={"width": 900, "height": 1100},
             )
             page = await context.new_page()
-            page.set_default_timeout(12000)
-            await page.goto(cfg.preview_url, wait_until="domcontentloaded", timeout=15000)
-            await page.wait_for_timeout(1000)
+            page.set_default_timeout(10000)
+            await page.goto(cfg.preview_url, wait_until="domcontentloaded", timeout=12000)
+            await page.wait_for_timeout(800)
 
             cards = page.locator(".tgme_widget_message_wrap")
             count = await cards.count()
             cfg.preview_shot_path.parent.mkdir(parents=True, exist_ok=True)
 
-            for idx in range(count - 1, max(-1, count - 4), -1):
+            for idx in range(count - 1, max(-1, count - 3), -1):
                 card = cards.nth(idx)
                 card_txt = (await card.inner_text()) or ""
                 if _is_ad_only_message(card_txt):
@@ -658,13 +664,6 @@ async def _fetch_telegram_preview_ocr_fallback(
                 val, origin = _extract_tg_value_with_origin(card_txt, "preview_dom", expected_21k=expected_21k)
                 if val is not None:
                     logger.info("[%s:preview_dom] extracted 21K = %.2f", cfg.name, val)
-                    return val, origin
-                await card.scroll_into_view_if_needed()
-                await card.screenshot(path=str(cfg.preview_shot_path))
-                ocr_txt = await asyncio.to_thread(_ocr_table_fast, cfg.preview_shot_path, expected_21k)
-                val, origin = _extract_tg_value_with_origin(ocr_txt, "preview_ocr", expected_21k=expected_21k)
-                if val is not None:
-                    logger.info("[%s:preview_ocr] extracted 21K = %.2f", cfg.name, val)
                     return val, origin
     except Exception:
         return None, None
@@ -708,7 +707,7 @@ async def _fetch_telegram_channel_async(
 ) -> dict[str, Any]:
     try:
         entity = await client.get_entity(cfg.entity)
-        messages = await client.get_messages(entity, limit=60)
+        messages = await client.get_messages(entity, limit=40)
 
         candidates: list[tuple[float, int, float, str]] = []
         photo_msgs = []
@@ -757,60 +756,61 @@ async def _fetch_telegram_channel_async(
                 "error": None,
             }
 
-        cfg.photo_shot_path.parent.mkdir(parents=True, exist_ok=True)
-        for idx, msg in photo_msgs:
-            downloaded_path: Path | None = None
-            msg_id = int(getattr(msg, "id", 0) or 0)
-            try:
-                downloaded = await asyncio.wait_for(
-                    client.download_media(msg, file=str(cfg.photo_shot_path)),
-                    timeout=10,
-                )
-                if downloaded:
-                    downloaded_path = Path(downloaded)
-                    ocr_txt = await asyncio.to_thread(_ocr_table_fast, downloaded_path, expected_21k)
-                    val, origin = _extract_tg_value_with_origin(ocr_txt, "telethon_photo_ocr", expected_21k=expected_21k)
-                    if val is not None and origin is not None:
-                        logger.info(
-                            "[%s:ocr] extracted 21K = %.2f (msg_id=%d, idx=%d)",
-                            cfg.name,
-                            val,
-                            msg_id,
-                            idx,
-                        )
-                        return {
-                            "source": cfg.name,
-                            "url": cfg.url,
-                            "tg_channel": cfg.entity,
-                            "tg_msg_id": msg_id,
-                            "karat_21": val,
-                            "tg_extract_origin": origin,
-                            "tg_price_side": "higher_of_pair",
-                            "ok": True,
-                            "error": None,
-                        }
-            except Exception:
-                continue
-            finally:
-                _safe_unlink(cfg.photo_shot_path)
-                if downloaded_path is not None:
-                    _safe_unlink(downloaded_path)
+        if text_msgs_count < 10:
+            cfg.photo_shot_path.parent.mkdir(parents=True, exist_ok=True)
+            for idx, msg in photo_msgs:
+                downloaded_path: Path | None = None
+                msg_id = int(getattr(msg, "id", 0) or 0)
+                try:
+                    downloaded = await asyncio.wait_for(
+                        client.download_media(msg, file=str(cfg.photo_shot_path)),
+                        timeout=6,
+                    )
+                    if downloaded:
+                        downloaded_path = Path(downloaded)
+                        ocr_txt = await asyncio.to_thread(_ocr_table_fast, downloaded_path, expected_21k)
+                        val, origin = _extract_tg_value_with_origin(ocr_txt, "telethon_photo_ocr", expected_21k=expected_21k)
+                        if val is not None and origin is not None:
+                            logger.info(
+                                "[%s:ocr] extracted 21K = %.2f (msg_id=%d, idx=%d)",
+                                cfg.name,
+                                val,
+                                msg_id,
+                                idx,
+                            )
+                            return {
+                                "source": cfg.name,
+                                "url": cfg.url,
+                                "tg_channel": cfg.entity,
+                                "tg_msg_id": msg_id,
+                                "karat_21": val,
+                                "tg_extract_origin": origin,
+                                "tg_price_side": "higher_of_pair",
+                                "ok": True,
+                                "error": None,
+                            }
+                except Exception:
+                    continue
+                finally:
+                    _safe_unlink(cfg.photo_shot_path)
+                    if downloaded_path is not None:
+                        _safe_unlink(downloaded_path)
 
-        preview_val, preview_origin = await asyncio.wait_for(
-            _fetch_telegram_preview_ocr_fallback(cfg, expected_21k=expected_21k),
-            timeout=18,
-        )
-        if preview_val is not None:
-            return {
-                "source": cfg.name,
-                "url": cfg.url,
-                "tg_channel": cfg.entity,
-                "karat_21": preview_val,
-                "tg_extract_origin": preview_origin,
-                "tg_price_side": "higher_of_pair",
-                "ok": True,
-                "error": None,
-            }
+            preview_val, preview_origin = await asyncio.wait_for(
+                _fetch_telegram_preview_ocr_fallback(cfg, expected_21k=expected_21k),
+                timeout=12,
+            )
+            if preview_val is not None:
+                return {
+                    "source": cfg.name,
+                    "url": cfg.url,
+                    "tg_channel": cfg.entity,
+                    "karat_21": preview_val,
+                    "tg_extract_origin": preview_origin,
+                    "tg_price_side": "higher_of_pair",
+                    "ok": True,
+                    "error": None,
+                }
 
         logger.info(
             "[%s] no_21k (msgs=%d, text_msgs=%d, photos=%d)",
@@ -902,7 +902,7 @@ async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> li
                     try:
                         return await asyncio.wait_for(
                             _fetch_telegram_channel_async(client, cfg, expected_21k=expected_21k),
-                            timeout=45,
+                            timeout=25,
                         )
                     except Exception as exc:
                         err_txt = _fmt_exc(exc)
@@ -942,7 +942,7 @@ async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> li
             return results
         finally:
             try:
-                await client.disconnect()
+                await asyncio.wait_for(client.disconnect(), timeout=5)
             except Exception:
                 pass
     except Exception as exc:
@@ -1189,6 +1189,10 @@ def run_bot(output_path: str | Path = "prices.json") -> None:
     global OUTPUT_PATH
     OUTPUT_PATH = Path(output_path)
     asyncio.run(main(OUTPUT_PATH))
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if os.getenv("GOLD_BOT_FORCE_EXIT", "1") == "1":
+        os._exit(0)
 
 
 def _parse_args() -> argparse.Namespace:
