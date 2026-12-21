@@ -578,67 +578,70 @@ def _prepare_ocr_variant(img: Image.Image, mode: str) -> Image.Image:
 
 
 def _smart_ocr_photo(img_path: Path, expected_21k: float | None = None, channel_name: str = "") -> dict[str, Any]:
-    """Multi-band, keyword-gated OCR engine for Egyptian gold price graphics."""
+    """Lean multi-band OCR engine: fast eng pass first, eng+ara only when needed, with miss diagnostics."""
     try:
         base = Image.open(img_path)
         w, h = base.size
         if w < 10 or h < 10:
             return {"text": "", "val": None, "origin": None, "band": None}
 
-        # Ordered ROI bands (ratio y0..y1) tailored to shop cards, Younan mid-cards, and Omar Reda top tables
         if channel_name == "younan_telegram":
             bands = [
                 ("mid_18_65", 0.18, 0.65),
                 ("top_0_45", 0.0, 0.45),
-                ("full", 0.0, 1.0),
             ]
         elif channel_name == "omar_reda_telegram":
             bands = [
                 ("top_0_42", 0.0, 0.42),
                 ("mid_35_75", 0.35, 0.75),
-                ("full", 0.0, 1.0),
             ]
         else:
             bands = [
                 ("top_0_45", 0.0, 0.45),
-                ("mid_18_68", 0.18, 0.68),
                 ("full", 0.0, 1.0),
             ]
 
-        best_fallback_txt = ""
+        sample_snippet = ""
         for band_name, y0_r, y1_r in bands:
             y0 = max(0, int(h * y0_r))
             y1 = max(y0 + 1, int(h * y1_r))
             crop = base.crop((0, y0, w, y1))
 
-            for mode in ("clean", "binarized", "inverted"):
+            for mode in ("clean", "inverted"):
                 proc = _prepare_ocr_variant(crop, mode)
-                for psm, lang in ((6, "eng"), (4, "eng"), (6, "eng+ara")):
+                for lang in ("eng", "eng+ara"):
                     try:
-                        txt = pytesseract.image_to_string(proc, config=f"--psm {psm} -l {lang}")
+                        txt = pytesseract.image_to_string(proc, config=f"--psm 6 -l {lang}")
                     except Exception:
                         continue
                     if not txt:
                         continue
-                    if len(txt) > len(best_fallback_txt):
-                        best_fallback_txt = txt
-
-                    # Fast keyword gate before full candidate extraction
-                    if not _has_karat_keyword(txt) and mode != "inverted":
-                        continue
+                    compact = " ".join(txt.split())
+                    if not sample_snippet and compact:
+                        sample_snippet = compact[:120]
 
                     val = _extract_21k_from_text(txt, expected_21k=expected_21k, allow_loose_fallback=True)
                     if val is not None:
                         return {
                             "text": txt,
                             "val": val,
-                            "origin": f"smart_ocr:{band_name}:{mode}:psm{psm}",
+                            "origin": f"smart_ocr:{band_name}:{mode}:{lang}",
                             "band": band_name,
                         }
 
-        return {"text": best_fallback_txt, "val": None, "origin": None, "band": None}
-    except Exception:
+        logger.info(
+            "[%s:smart_ocr_miss] file=%s size=%dx%d sample=%r",
+            channel_name or "tg",
+            img_path.name,
+            w,
+            h,
+            sample_snippet,
+        )
+        return {"text": sample_snippet, "val": None, "origin": None, "band": None}
+    except Exception as exc:
+        logger.info("[%s:smart_ocr_err] %s", channel_name or "tg", _fmt_exc(exc))
         return {"text": "", "val": None, "origin": None, "band": None}
+
 
 def _ocr_karat_mid_crop_fast(img_path: Path, expected_21k: float | None = None) -> str:
     """Fast OCR on mid-band crop (18%-65% height) where Younan karat tables live."""
@@ -1336,6 +1339,9 @@ def run_bot(output_path: str | Path = "prices.json") -> None:
     sys.stdout.flush()
     sys.stderr.flush()
     if os.getenv("GOLD_BOT_FORCE_EXIT", "1") == "1":
+        logger.info("Exiting via os._exit(0)")
+        sys.stdout.flush()
+        sys.stderr.flush()
         os._exit(0)
 
 
