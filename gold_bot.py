@@ -96,7 +96,7 @@ SHOT_PATH = Path("/tmp/gold_era_table.png")
 MAX_CACHE_AGE_HOURS = 48.0
 TG_CONCURRENCY_LIMIT = 2
 GLOBAL_BAND_TOL = 0.07
-ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -116,9 +116,22 @@ def _normalize_digits(text: str) -> str:
 
 
 def _clean_num(raw: str) -> float | None:
+    """Parse OCR numbers without blindly deleting decimal/grouping punctuation."""
     if not raw:
         return None
-    s = _normalize_digits(raw).replace(",", "").replace("٬", "").strip()
+    s = _normalize_digits(raw).strip().replace("٬", "").replace(" ", "")
+    s = re.sub(r"[^0-9.,]", "", s)
+    if not s:
+        return None
+    # Egyptian gold prices are usually whole EGP/g. Treat commas/dots between
+    # three-digit groups as thousands separators; otherwise retain decimal dot.
+    if re.fullmatch(r"\d{1,3}(?:[,.]\d{3})+", s):
+        s = re.sub(r"[,.]", "", s)
+    elif s.count(",") == 1 and "." not in s:
+        left, right = s.split(",")
+        s = left + ("." + right if len(right) <= 2 else right)
+    else:
+        s = s.replace(",", "")
     try:
         return float(s)
     except ValueError:
@@ -289,7 +302,7 @@ def _match_karat_to_expected(
 
 def _extract_pair_nums(segment: str) -> list[float]:
     nums: list[float] = []
-    for m in re.finditer(r"\b(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)\b", _normalize_digits(segment)):
+    for m in re.finditer(r"(?<!\d)(\d{4,5}(?:[.,٬]\d{3})*|\d{1,3}(?:[.,٬]\d{3})+)(?:[.,]\d{1,2})?(?!\d)", _normalize_digits(segment)):
         v = _clean_num(m.group(1))
         if v is not None and 1500.0 <= v <= 25000.0:
             nums.append(round(v, 2))
@@ -306,7 +319,11 @@ def _pick_higher_of_pair_in_segment(segment: str, expected_21k: float | None) ->
         if c is not None:
             mapped.append(c)
     if mapped:
-        return max(mapped)
+        # A buy/sell pair is often printed together. With a reliable global
+        # reference choose the closest quote; without one avoid blindly taking max.
+        if expected_21k and expected_21k > 0:
+            return min(mapped, key=lambda x: abs(x - expected_21k))
+        return round(statistics.median(mapped), 2)
     return None
 
 
@@ -361,15 +378,24 @@ def _extract_21k_from_text(
             line_candidates.extend(_extract_21k_candidates_from_segment(line, expected_21k))
 
     if line_candidates:
-        return max(line_candidates)
+        # Prefer values clustered around the expected market price; if several
+        # 21K rows/quotes remain, use their median rather than the highest OCR hit.
+        if expected_21k and expected_21k > 0:
+            plausible = [v for v in line_candidates if abs(v - expected_21k) / expected_21k <= 0.07]
+            if plausible:
+                return round(statistics.median(plausible), 2)
+            return min(line_candidates, key=lambda v: abs(v - expected_21k))
+        return round(statistics.median(line_candidates), 2)
 
     seg_candidates = _extract_21k_candidates_from_segment(cleaned_text, expected_21k)
     if seg_candidates:
-        return max(seg_candidates)
+        if expected_21k and expected_21k > 0:
+            return min(seg_candidates, key=lambda v: abs(v - expected_21k))
+        return round(statistics.median(seg_candidates), 2)
 
     if allow_loose_fallback:
         loose: list[float] = []
-        for m in re.finditer(r"\b(\d{4}(?:[.,٬]\d{3})?(?:\.\d{1,2})?)\b", _normalize_digits(cleaned_text)):
+        for m in re.finditer(r"(?<!\d)(\d{4,5}(?:[.,٬]\d{3})*|\d{1,3}(?:[.,٬]\d{3})+)(?:[.,]\d{1,2})?(?!\d)", _normalize_digits(cleaned_text)):
             v = _clean_num(m.group(1))
             if v is None:
                 continue
@@ -380,7 +406,9 @@ def _extract_21k_from_text(
                 if 4200.0 <= derived <= 6200.0:
                     loose.append(derived)
         if loose:
-            return max(loose)
+            if expected_21k and expected_21k > 0:
+                return min(loose, key=lambda v: abs(v - expected_21k))
+            return round(statistics.median(loose), 2)
 
     return None
 
@@ -578,69 +606,70 @@ def _prepare_ocr_variant(img: Image.Image, mode: str) -> Image.Image:
 
 
 def _smart_ocr_photo(img_path: Path, expected_21k: float | None = None, channel_name: str = "") -> dict[str, Any]:
-    """Lean multi-band OCR engine: fast eng pass first, eng+ara only when needed, with miss diagnostics."""
+    """Multi-crop/multi-preprocessing OCR; collect and score every result instead of first-hit wins."""
     try:
-        base = Image.open(img_path)
+        base = Image.open(img_path).convert("RGB")
         w, h = base.size
         if w < 10 or h < 10:
-            return {"text": "", "val": None, "origin": None, "band": None}
+            return {"text": "", "val": None, "origin": None, "band": None, "candidates": []}
 
+        # Keep known channel-specific crops, but always include full image and
+        # overlapping generic regions to tolerate template/layout changes.
+        bands = [("full", 0.0, 1.0), ("top_0_50", 0.0, 0.50),
+                 ("mid_20_75", 0.20, 0.75)]
         if channel_name == "younan_telegram":
-            bands = [
-                ("mid_18_65", 0.18, 0.65),
-                ("top_0_45", 0.0, 0.45),
-            ]
+            bands.insert(0, ("mid_18_65", 0.18, 0.65))
         elif channel_name == "omar_reda_telegram":
-            bands = [
-                ("top_0_42", 0.0, 0.42),
-                ("mid_35_75", 0.35, 0.75),
-            ]
-        else:
-            bands = [
-                ("top_0_45", 0.0, 0.45),
-                ("full", 0.0, 1.0),
-            ]
+            bands.insert(0, ("top_0_42", 0.0, 0.42))
 
-        sample_snippet = ""
+        records: list[dict[str, Any]] = []
+        snippets: list[str] = []
+        seen_text: set[str] = set()
         for band_name, y0_r, y1_r in bands:
-            y0 = max(0, int(h * y0_r))
-            y1 = max(y0 + 1, int(h * y1_r))
-            crop = base.crop((0, y0, w, y1))
-
-            for mode in ("clean", "inverted"):
+            crop = base.crop((0, max(0, int(h*y0_r)), w, min(h, max(1, int(h*y1_r)))))
+            for mode in ("clean", "binarized", "inverted"):
                 proc = _prepare_ocr_variant(crop, mode)
-                for lang in ("eng", "eng+ara"):
-                    try:
-                        txt = pytesseract.image_to_string(proc, config=f"--psm 6 -l {lang}")
-                    except Exception:
-                        continue
-                    if not txt:
-                        continue
-                    compact = " ".join(txt.split())
-                    if not sample_snippet and compact:
-                        sample_snippet = compact[:120]
+                for psm in (6, 11, 4):
+                    for lang in ("eng", "eng+ara"):
+                        try:
+                            txt = pytesseract.image_to_string(proc, config=f"--oem 3 --psm {psm} -l {lang}")
+                        except Exception:
+                            continue
+                        compact = " ".join(txt.split())
+                        if compact and compact not in seen_text:
+                            seen_text.add(compact)
+                            snippets.append(compact[:220])
+                        val = _extract_21k_from_text(txt, expected_21k=expected_21k, allow_loose_fallback=True)
+                        if val is None:
+                            continue
+                        # A modest score: explicit 21K/price-side labels, anchoring,
+                        # and repeated agreement matter more than one OCR pass.
+                        label_score = 2 if re.search(r"21\s*k|عيار\s*21|21\s*عيار", txt, re.I) else 0
+                        anchor_score = 2 if expected_21k and abs(val-expected_21k)/expected_21k <= 0.035 else 0
+                        records.append({"val": val, "text": txt, "origin": f"smart_ocr:{band_name}:{mode}:psm{psm}:{lang}",
+                                        "band": band_name, "score": label_score + anchor_score})
 
-                    val = _extract_21k_from_text(txt, expected_21k=expected_21k, allow_loose_fallback=True)
-                    if val is not None:
-                        return {
-                            "text": txt,
-                            "val": val,
-                            "origin": f"smart_ocr:{band_name}:{mode}:{lang}",
-                            "band": band_name,
-                        }
+        if records:
+            # Cluster values by agreement (±1.5%); select the strongest cluster,
+            # then median it. This suppresses isolated hallucinated digits.
+            clusters = []
+            for rec in records:
+                cluster = [r for r in records if abs(r["val"]-rec["val"])/max(rec["val"], 1) <= 0.015]
+                clusters.append(cluster)
+            best = max(clusters, key=lambda c: (len(c), sum(r["score"] for r in c)))
+            vals = [r["val"] for r in best]
+            chosen = round(statistics.median(vals), 2)
+            representative = max(best, key=lambda r: r["score"])
+            return {"text": representative["text"], "val": chosen, "origin": representative["origin"],
+                    "band": representative["band"], "candidates": records,
+                    "ocr_agreement_count": len(best), "ocr_attempt_count": len(seen_text)}
 
-        logger.info(
-            "[%s:smart_ocr_miss] file=%s size=%dx%d sample=%r",
-            channel_name or "tg",
-            img_path.name,
-            w,
-            h,
-            sample_snippet,
-        )
-        return {"text": sample_snippet, "val": None, "origin": None, "band": None}
+        sample_snippet = " | ".join(snippets[:3])
+        logger.info("[%s:smart_ocr_miss] file=%s size=%dx%d sample=%r", channel_name or "tg", img_path.name, w, h, sample_snippet)
+        return {"text": sample_snippet, "val": None, "origin": None, "band": None, "candidates": records}
     except Exception as exc:
         logger.info("[%s:smart_ocr_err] %s", channel_name or "tg", _fmt_exc(exc))
-        return {"text": "", "val": None, "origin": None, "band": None}
+        return {"text": "", "val": None, "origin": None, "band": None, "candidates": []}
 
 
 def _ocr_karat_mid_crop_fast(img_path: Path, expected_21k: float | None = None) -> str:
@@ -949,6 +978,10 @@ async def _fetch_telegram_channel_async(
                                 "karat_21": val,
                                 "tg_extract_origin": origin,
                                 "tg_price_side": "higher_of_pair",
+                                "ocr_agreement_count": ocr_res.get("ocr_agreement_count"),
+                                "ocr_attempt_count": ocr_res.get("ocr_attempt_count"),
+                                "ocr_candidate_values": [round(r.get("val", 0), 2) for r in ocr_res.get("candidates", [])],
+                                "ocr_text_sample": " ".join(str(ocr_res.get("text", "")).split())[:300],
                                 "ok": True,
                                 "error": None,
                             }
@@ -1292,13 +1325,14 @@ async def main(output_path: str | Path | None = None) -> None:
         )
         source_mode = "cached_fallback" if cache_fresh else "stale_cached_fallback"
     else:
-        k21 = 0.0
-        prices = _derive_karats(0.0)
+        k21 = None
+        prices = {"24": None, "22": None, "21": None, "18": None, "14": None,
+                  "gold_pound_8g_21": None, "ounce_24_gram_equiv": None}
         source_mode = "no_data"
 
     spread_pct = (
         round(((k21 - expected_21k) / expected_21k) * 100.0, 2)
-        if expected_21k and k21 > 0
+        if expected_21k and k21 is not None and k21 > 0
         else None
     )
 
@@ -1306,6 +1340,8 @@ async def main(output_path: str | Path | None = None) -> None:
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "indicative_only": True,
         "source_mode": source_mode,
+        "price_is_cached": source_mode in ("cached_fallback", "stale_cached_fallback"),
+        "cache_is_fresh": cache_fresh if source_mode in ("cached_fallback", "stale_cached_fallback") else None,
         "anchor_source": anchor_source,
         "sources_ok": sources_ok,
         "sources_total": len(quotes),
@@ -1327,7 +1363,7 @@ async def main(output_path: str | Path | None = None) -> None:
         anchor_source,
         sources_ok,
         len(quotes),
-        k21,
+        k21 if k21 is not None else 0.0,
         f"{expected_21k:.2f}" if expected_21k is not None else "none",
     )
 
