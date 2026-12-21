@@ -1,8 +1,8 @@
 {
-  "updated_at": "2026-12-21T16:27:00.823893+00:00",
+  "updated_at": "2026-12-21T16:40:48.877900+00:00",
   "indicative_only": true,
-  "source_mode": "local_trimmed_mean",
-  "sources_ok": 3,
+  "source_mode": "cached_fallback",
+  "sources_ok": 1,
   "sources_total": 4,
   "global_ref_21": null,
   "spread_pct": null,
@@ -19,30 +19,30 @@
     {
       "source": "goldbullioneg",
       "url": "https://goldbullioneg.com/",
-      "karat_21": 5735.0,
+      "karat_21": 5730.0,
       "ok": true,
       "error": null
     },
     {
       "source": "msagold",
       "url": "https://msagold.com/",
-      "karat_21": 5740.0,
-      "ok": true,
-      "error": null
+      "karat_21": null,
+      "ok": false,
+      "error": "403 Client Error: Forbidden for url: https://msagold.com/"
     },
     {
       "source": "gold_era",
       "url": "https://gold-era.eg/gold-price/",
-      "karat_21": 5745.0,
-      "ok": true,
-      "error": null
+      "karat_21": null,
+      "ok": false,
+      "error": "screenshot_ocr_no_21k"
     },
     {
       "source": "elamana_telegram",
       "url": "https://t.me/elamanaAm",
       "karat_21": null,
       "ok": false,
-      "error": "secrets_not_configured"
+      "error": "unpack requires a buffer of 275 bytes"
     }
   ]
 }
