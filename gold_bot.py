@@ -546,6 +546,134 @@ def _safe_unlink(path: Path) -> None:
         pass
 
 
+
+
+
+def _has_karat_keyword(text: str) -> bool:
+    if not text:
+        return False
+    norm = _normalize_digits(text).lower()
+    return any(k in norm for k in ("21k", "21 k", "عيار 21", "عيار21", "21", "24k", "عيار 24", "البيع", "الشراء"))
+
+
+def _prepare_ocr_variant(img: Image.Image, mode: str) -> Image.Image:
+    w, h = img.size
+    if mode == "clean":
+        g = img.convert("L")
+        if max(w, h) < 1500:
+            g = g.resize((w * 2, h * 2), Image.Resampling.LANCZOS)
+        return ImageEnhance.Contrast(ImageOps.autocontrast(g)).enhance(1.65)
+    if mode == "binarized":
+        g = img.convert("L")
+        if max(w, h) < 1500:
+            g = g.resize((w * 2, h * 2), Image.Resampling.LANCZOS)
+        g = ImageOps.autocontrast(g)
+        return g.point(lambda x: 255 if x > 165 else 0, mode="1").convert("L")
+    if mode == "inverted":
+        g = img.convert("L")
+        if max(w, h) < 1500:
+            g = g.resize((w * 2, h * 2), Image.Resampling.LANCZOS)
+        return ImageOps.autocontrast(ImageOps.invert(g))
+    return img.convert("L")
+
+
+def _smart_ocr_photo(img_path: Path, expected_21k: float | None = None, channel_name: str = "") -> dict[str, Any]:
+    """Multi-band, keyword-gated OCR engine for Egyptian gold price graphics."""
+    try:
+        base = Image.open(img_path)
+        w, h = base.size
+        if w < 10 or h < 10:
+            return {"text": "", "val": None, "origin": None, "band": None}
+
+        # Ordered ROI bands (ratio y0..y1) tailored to shop cards, Younan mid-cards, and Omar Reda top tables
+        if channel_name == "younan_telegram":
+            bands = [
+                ("mid_18_65", 0.18, 0.65),
+                ("top_0_45", 0.0, 0.45),
+                ("full", 0.0, 1.0),
+            ]
+        elif channel_name == "omar_reda_telegram":
+            bands = [
+                ("top_0_42", 0.0, 0.42),
+                ("mid_35_75", 0.35, 0.75),
+                ("full", 0.0, 1.0),
+            ]
+        else:
+            bands = [
+                ("top_0_45", 0.0, 0.45),
+                ("mid_18_68", 0.18, 0.68),
+                ("full", 0.0, 1.0),
+            ]
+
+        best_fallback_txt = ""
+        for band_name, y0_r, y1_r in bands:
+            y0 = max(0, int(h * y0_r))
+            y1 = max(y0 + 1, int(h * y1_r))
+            crop = base.crop((0, y0, w, y1))
+
+            for mode in ("clean", "binarized", "inverted"):
+                proc = _prepare_ocr_variant(crop, mode)
+                for psm, lang in ((6, "eng"), (4, "eng"), (6, "eng+ara")):
+                    try:
+                        txt = pytesseract.image_to_string(proc, config=f"--psm {psm} -l {lang}")
+                    except Exception:
+                        continue
+                    if not txt:
+                        continue
+                    if len(txt) > len(best_fallback_txt):
+                        best_fallback_txt = txt
+
+                    # Fast keyword gate before full candidate extraction
+                    if not _has_karat_keyword(txt) and mode != "inverted":
+                        continue
+
+                    val = _extract_21k_from_text(txt, expected_21k=expected_21k, allow_loose_fallback=True)
+                    if val is not None:
+                        return {
+                            "text": txt,
+                            "val": val,
+                            "origin": f"smart_ocr:{band_name}:{mode}:psm{psm}",
+                            "band": band_name,
+                        }
+
+        return {"text": best_fallback_txt, "val": None, "origin": None, "band": None}
+    except Exception:
+        return {"text": "", "val": None, "origin": None, "band": None}
+
+def _ocr_karat_mid_crop_fast(img_path: Path, expected_21k: float | None = None) -> str:
+    """Fast OCR on mid-band crop (18%-65% height) where Younan karat tables live."""
+    try:
+        img = Image.open(img_path).convert("L")
+        w, h = img.size
+        y0 = max(0, int(h * 0.18))
+        y1 = max(y0 + 1, int(h * 0.65))
+        img = img.crop((0, y0, w, y1))
+        cw, ch = img.size
+        if max(cw, ch) < 1400:
+            img = img.resize((cw * 2, ch * 2), Image.Resampling.LANCZOS)
+        img = ImageEnhance.Contrast(ImageOps.autocontrast(img)).enhance(1.6)
+        return pytesseract.image_to_string(img, config="--psm 6 -l eng")
+    except Exception:
+        return ""
+
+def _ocr_karat_crop_fast(img_path: Path, expected_21k: float | None = None) -> str:
+    """Fast OCR on top 38% crop where 24K/21K/18K tables live in Egyptian shop graphics."""
+    try:
+        img = Image.open(img_path).convert("L")
+        w, h = img.size
+        crop_h = max(1, int(h * 0.38))
+        img = img.crop((0, 0, w, crop_h))
+        cw, ch = img.size
+        if max(cw, ch) < 1400:
+            img = img.resize((cw * 2, ch * 2), Image.Resampling.LANCZOS)
+        img = ImageEnhance.Contrast(ImageOps.autocontrast(img)).enhance(1.6)
+        txt = pytesseract.image_to_string(img, config="--psm 6 -l eng")
+        if _extract_21k_from_text(txt, expected_21k=expected_21k, allow_loose_fallback=True) is not None:
+            return txt
+        return txt
+    except Exception:
+        return ""
+
 def _ocr_table_fast(img_path: Path, expected_21k: float | None = None) -> str:
     try:
         img = Image.open(img_path).convert("L")
@@ -704,7 +832,7 @@ async def _fetch_telegram_channel_async(
 ) -> dict[str, Any]:
     try:
         entity = await client.get_entity(cfg.entity)
-        messages = await client.get_messages(entity, limit=40)
+        messages = await client.get_messages(entity, limit=60)
 
         candidates: list[tuple[float, int, float, str]] = []
         photo_msgs = []
@@ -731,7 +859,7 @@ async def _fetch_telegram_channel_async(
                 recency_bonus = max(0.0, 25.0 - (idx * 0.4))
                 total_score = sig_score * 2.5 + recency_bonus
                 candidates.append((total_score, msg_id, val, origin))
-            elif getattr(msg, "photo", None) is not None and len(photo_msgs) < 1:
+            elif getattr(msg, "photo", None) is not None and len(photo_msgs) < 7:
                 photo_msgs.append((idx, msg))
 
         # Second pass on text messages with loose fallback so channels don't get stuck on OCR
@@ -781,30 +909,34 @@ async def _fetch_telegram_channel_async(
 
         if photo_msgs and (text_msgs_count < 10 or cfg.name in ("omar_reda_telegram", "younan_telegram")):
             cfg.photo_shot_path.parent.mkdir(parents=True, exist_ok=True)
-            for idx, msg in photo_msgs:
+            ocr_deadline = time.monotonic() + 20.0
+            for idx, msg in photo_msgs[:7]:
+                if time.monotonic() >= ocr_deadline:
+                    break
                 downloaded_path: Path | None = None
                 msg_id = int(getattr(msg, "id", 0) or 0)
                 try:
                     downloaded = await asyncio.wait_for(
                         client.download_media(msg, file=str(cfg.photo_shot_path)),
-                        timeout=6,
+                        timeout=4,
                     )
                     if downloaded:
                         downloaded_path = Path(downloaded)
-                        ocr_txt = await asyncio.to_thread(_ocr_table_fast, downloaded_path, expected_21k)
-                        val, origin = _extract_tg_value_with_origin(
-                            ocr_txt,
-                            "telethon_photo_ocr",
-                            expected_21k=expected_21k,
-                            allow_loose_fallback=True,
+                        rem = max(1.0, min(10.0, ocr_deadline - time.monotonic()))
+                        ocr_res = await asyncio.wait_for(
+                            asyncio.to_thread(_smart_ocr_photo, downloaded_path, expected_21k, cfg.name),
+                            timeout=rem,
                         )
+                        val = ocr_res.get("val")
+                        origin = ocr_res.get("origin")
                         if val is not None and origin is not None:
                             logger.info(
-                                "[%s:ocr] extracted 21K = %.2f (msg_id=%d, idx=%d)",
+                                "[%s:smart_ocr] extracted 21K = %.2f (msg_id=%d, idx=%d, origin=%s)",
                                 cfg.name,
                                 val,
                                 msg_id,
                                 idx,
+                                origin,
                             )
                             return {
                                 "source": cfg.name,
@@ -914,7 +1046,7 @@ async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> li
                     try:
                         return await asyncio.wait_for(
                             _fetch_telegram_channel_async(client, cfg, expected_21k=expected_21k),
-                            timeout=25,
+                            timeout=32,
                         )
                     except Exception as exc:
                         err_txt = _fmt_exc(exc)
