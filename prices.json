@@ -1,31 +1,29 @@
 {
-  "updated_at": "2026-12-21T20:31:23.922048+00:00",
+  "updated_at": "2026-12-21T20:37:17.548203+00:00",
   "indicative_only": true,
   "source_mode": "local_trimmed_mean",
-  "anchor_source": "web_median",
-  "sources_ok": 2,
+  "anchor_source": "global_plus_web",
+  "sources_ok": 5,
   "sources_total": 9,
-  "global_ref_21": null,
+  "global_ref_21": 5500.43,
   "global_ref_meta": {
-    "ok": false,
-    "expected_21k": null,
-    "spot_usd_oz": null,
-    "usd_egp": 54.090705,
-    "spot_src": null,
+    "ok": true,
+    "expected_21k": 5500.43,
+    "spot_usd_oz": 3614.72,
+    "usd_egp": 54.0907,
+    "spot_src": "xaus_spot",
     "fx_src": "er_api",
-    "errors": [
-      "stooq:HTTPError:HTTP Error 404: Not Found"
-    ]
+    "errors": []
   },
-  "spread_pct": null,
+  "spread_pct": 4.23,
   "prices": {
-    "24": 6568.57,
-    "22": 6021.19,
-    "21": 5747.5,
-    "18": 4926.43,
-    "14": 3831.67,
-    "gold_pound_8g_21": 45980.0,
-    "ounce_24_gram_equiv": 204305.36
+    "24": 6552.38,
+    "22": 6006.35,
+    "21": 5733.33,
+    "18": 4914.28,
+    "14": 3822.22,
+    "gold_pound_8g_21": 45866.64,
+    "ounce_24_gram_equiv": 203801.8
   },
   "debug_quotes": [
     {
@@ -38,9 +36,9 @@
     {
       "source": "msagold",
       "url": "https://msagold.com/",
-      "karat_21": 5725.0,
-      "ok": true,
-      "error": null
+      "karat_21": null,
+      "ok": false,
+      "error": "21k_not_found"
     },
     {
       "source": "gold_era",
@@ -53,9 +51,15 @@
       "source": "elamana_telegram",
       "url": "https://t.me/elamanaAm",
       "tg_channel": "elamanaAm",
-      "karat_21": null,
-      "ok": false,
-      "error": "karat_21_not_found_in_tg"
+      "tg_msg_id": 21973,
+      "karat_21": 5709.38,
+      "tg_extract_origin": "loose_21k_text",
+      "tg_price_side": "higher_of_pair",
+      "ok": true,
+      "error": null,
+      "raw_karat_21": 5709.38,
+      "tg_norm_mode": "direct_21k",
+      "tg_anchor_source": "global_plus_web"
     },
     {
       "source": "omar_reda_telegram",
@@ -77,25 +81,43 @@
       "source": "mahmoud_heaba_telegram",
       "url": "https://t.me/mahmoudheaba",
       "tg_channel": "mahmoudheaba",
-      "karat_21": null,
-      "ok": false,
-      "error": "karat_21_not_found_in_tg"
+      "tg_msg_id": 10088,
+      "karat_21": 5720.0,
+      "tg_extract_origin": "loose_21k_text",
+      "tg_price_side": "higher_of_pair",
+      "ok": true,
+      "error": null,
+      "raw_karat_21": 5720.0,
+      "tg_norm_mode": "direct_21k",
+      "tg_anchor_source": "global_plus_web"
     },
     {
       "source": "elsaadany_telegram",
       "url": "https://t.me/Elsaadanyjewellery",
       "tg_channel": "Elsaadanyjewellery",
-      "karat_21": null,
-      "ok": false,
-      "error": "karat_21_not_found_in_tg"
+      "tg_msg_id": 5348,
+      "karat_21": 5750.0,
+      "tg_extract_origin": "loose_21k_text",
+      "tg_price_side": "higher_of_pair",
+      "ok": true,
+      "error": null,
+      "raw_karat_21": 5750.0,
+      "tg_norm_mode": "direct_21k",
+      "tg_anchor_source": "global_plus_web"
     },
     {
       "source": "selema_gold_telegram",
       "url": "https://t.me/selemagoldegypt",
       "tg_channel": "selemagoldegypt",
-      "karat_21": null,
-      "ok": false,
-      "error": "karat_21_not_found_in_tg"
+      "tg_msg_id": 8047,
+      "karat_21": 5730.0,
+      "tg_extract_origin": "loose_21k_text",
+      "tg_price_side": "higher_of_pair",
+      "ok": true,
+      "error": null,
+      "raw_karat_21": 5730.0,
+      "tg_norm_mode": "direct_21k",
+      "tg_anchor_source": "global_plus_web"
     }
   ]
 }
