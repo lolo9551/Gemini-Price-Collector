@@ -1,29 +1,29 @@
 {
-  "updated_at": "2026-12-21T20:43:30.650932+00:00",
+  "updated_at": "2026-12-21T21:19:32.350550+00:00",
   "indicative_only": true,
   "source_mode": "local_trimmed_mean",
   "anchor_source": "web_median_global_guarded",
   "sources_ok": 6,
   "sources_total": 9,
-  "global_ref_21": 5502.07,
+  "global_ref_21": 5508.42,
   "global_ref_meta": {
     "ok": true,
-    "expected_21k": 5502.07,
-    "spot_usd_oz": 3615.8,
+    "expected_21k": 5508.42,
+    "spot_usd_oz": 3619.97,
     "usd_egp": 54.0907,
     "spot_src": "xaus_spot",
     "fx_src": "er_api",
     "errors": []
   },
-  "spread_pct": 4.17,
+  "spread_pct": 4.02,
   "prices": {
-    "24": 6550.0,
-    "22": 6004.17,
-    "21": 5731.25,
-    "18": 4912.5,
-    "14": 3820.83,
-    "gold_pound_8g_21": 45850.0,
-    "ounce_24_gram_equiv": 203727.77
+    "24": 6548.57,
+    "22": 6002.86,
+    "21": 5730.0,
+    "18": 4911.43,
+    "14": 3820.0,
+    "gold_pound_8g_21": 45840.0,
+    "ounce_24_gram_equiv": 203683.3
   },
   "debug_quotes": [
     {
@@ -36,7 +36,7 @@
     {
       "source": "msagold",
       "url": "https://msagold.com/",
-      "karat_21": 5725.0,
+      "karat_21": 5720.0,
       "ok": true,
       "error": null
     },
@@ -67,7 +67,7 @@
       "tg_channel": "Omar_Reda_jewelery",
       "karat_21": null,
       "ok": false,
-      "error": "isolated_err:TimeoutError"
+      "error": "karat_21_not_found_in_tg"
     },
     {
       "source": "younan_telegram",
@@ -75,7 +75,7 @@
       "tg_channel": "younangold",
       "karat_21": null,
       "ok": false,
-      "error": "isolated_err:TimeoutError"
+      "error": "karat_21_not_found_in_tg"
     },
     {
       "source": "mahmoud_heaba_telegram",
