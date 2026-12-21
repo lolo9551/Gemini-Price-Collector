@@ -2,63 +2,60 @@ name: Update Indicative Gold Prices
 
 on:
   schedule:
-    # كل 30 دقيقة (UTC) — قد يتأخر بضع دقائق حسب ضغط GitHub Actions
     - cron: "*/30 * * * *"
   workflow_dispatch:
-    # يسمح لك بتشغيله يدوياً من تبويب Actions لاختبار الروبوت فوراً
 
 permissions:
   contents: write
 
-concurrency:
-  group: gold-prices-update
-  cancel-in-progress: false
-
 jobs:
   update-prices:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-          # cache: "pip"
+          python-version: "3.11"
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install requests beautifulsoup4
+          pip install requests beautifulsoup4 playwright
+          if [ -n "${{ secrets.TG_API_ID }}" ] && [ -n "${{ secrets.TG_API_HASH }}" ] && [ -n "${{ secrets.TG_SESSION }}" ]; then
+            pip install telethon
+          fi
+
+      - name: Install Tesseract OCR & Playwright Chromium
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-eng
+          playwright install --with-deps chromium
 
       - name: Run gold bot
         env:
           GOLDAPI_KEY: ${{ secrets.GOLDAPI_KEY }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_SESSION: ${{ secrets.TG_SESSION }}
+          ENABLE_SCREENSHOT_OCR: "1"
+          DEBUG_SNIPPETS: "1"
         run: |
           python - <<'EOF'
-          import os
-          import gold_bot
-
-          api_key = os.getenv("GOLDAPI_KEY") or None
-          gold_bot.run_bot(output_path="prices.json", goldapi_key=api_key)
+          from gold_bot import run_bot
+          run_bot(output_path="prices.json")
           EOF
 
       - name: Commit and push updated prices.json
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
           git add prices.json
-
           if git diff --staged --quiet; then
-            echo "No changes in prices.json; skipping commit."
-            exit 0
+            echo "No changes to prices.json"
+          else
+            git commit -m "chore: update indicative gold prices [skip ci]"
+            git push
           fi
-
-          git commit -m "chore: update indicative gold prices [skip ci]"
-          git pull --rebase --autostash origin HEAD
-          git push
