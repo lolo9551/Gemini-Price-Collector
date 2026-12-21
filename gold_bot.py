@@ -30,7 +30,7 @@ HEADERS = {
 SOURCES: Dict[str, str] = {
     "goldbullioneg": "https://goldbullioneg.com/",
     "msagold": "https://msagold.com/",
-    "gold_era": "https://gold-era.eg/",
+    "gold_era": "https://gold-era.eg/gold-price/",
 }
 
 ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
@@ -57,9 +57,7 @@ def normalize_text(raw: str) -> str:
 def debug_snippets(html: str, name: str) -> None:
     soup = BeautifulSoup(html, "html.parser")
     text = normalize_text(soup.get_text(" ", strip=True))
-    idx = text.find("عيار 21")
-    if idx == -1:
-        idx = text.find("21")
+    idx = text.find("21")
     if idx == -1:
         logger.info("[%s] snippet around 21: NO_21 (len=%d)", name, len(text))
         return
@@ -79,7 +77,6 @@ def extract_price_in_range(text: str, low: float = 2000.0, high: float = 15000.0
 def parse_msagold(html: str) -> Optional[float]:
     soup = BeautifulSoup(html, "html.parser")
 
-    # 1) Try standard table rows first
     for row in soup.select("table tr"):
         cells = [normalize_text(c.get_text(" ", strip=True)) for c in row.select("th, td")]
         if not cells:
@@ -91,7 +88,6 @@ def parse_msagold(html: str) -> Optional[float]:
                 if val is not None:
                     return val
 
-    # 2) Fallback: search normalized full text specifically around "عيار 21"
     text = normalize_text(soup.get_text(" ", strip=True))
     patterns = [
         r"عيار\s*21\s*\(\s*جرام\s*\)\s*(\d{4,5}(?:\.\d+)?)",
@@ -112,8 +108,11 @@ def parse_table_or_text_21k(html: str) -> Optional[float]:
         cells = [normalize_text(c.get_text(" ", strip=True)) for c in row.select("th, td")]
         if not cells:
             continue
-        joined = " ".join(cells)
-        if re.search(r"\b21\b", joined) and "جنيه" not in joined:
+        joined = " ".join(cells).lower()
+        if (
+            ("21" in joined and "pound" not in joined and "جنيه" not in joined and "ounce" not in joined)
+            and ("gold" in joined or "عيار" in joined or "21k" in joined or re.search(r"\b21\b", joined))
+        ):
             for cell in cells[1:]:
                 val = extract_price_in_range(cell)
                 if val is not None:
@@ -121,6 +120,7 @@ def parse_table_or_text_21k(html: str) -> Optional[float]:
 
     text = normalize_text(soup.get_text(" ", strip=True))
     patterns = [
+        r"(?:local\s*gold|عيار)\s*21[^\d]{0,30}(\d{4,5}(?:\.\d+)?)",
         r"(?:البيع|بيع)[^\d]{0,25}(?:عيار\s*)?21[^\d]{0,25}(\d{4,5}(?:\.\d+)?)",
         r"(?:عيار\s*)?21(?:\s*\(?\s*جرام\s*\)?)?[^\d]{0,25}(\d{4,5}(?:\.\d+)?)",
         r"21\s*k[^\d]{0,25}(\d{4,5}(?:\.\d+)?)",
@@ -285,7 +285,6 @@ def compute_index(results: List[QuoteResult], output_path: Path = DEFAULT_OUTPUT
         live_val = values[0]
         prev = load_previous_prices(output_path)
         if prev is not None and abs(live_val - float(prev["21"])) / float(prev["21"]) > MAX_PAIR_DIFF_RATIO:
-            # Avoid staying stuck on a stale/wrong cached value when live source changed significantly
             final_21 = round(live_val, 2)
             mode = "single_source_live"
         elif prev is None:
@@ -335,13 +334,3 @@ def run_bot(output_path: str = "prices.json", **kwargs) -> None:
     )
     logger.info(
         "Wrote %s | mode=%s | ok=%d/%d | 21K=%.2f",
-        target,
-        payload["source_mode"],
-        payload["sources_ok"],
-        payload["sources_total"],
-        payload["prices"]["21"],
-    )
-
-
-if __name__ == "__main__":
-    run_bot()
