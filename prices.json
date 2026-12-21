@@ -1,19 +1,19 @@
 {
-  "updated_at": "2026-12-21T15:44:41.092679+00:00",
+  "updated_at": "2026-12-21T15:50:21.520236+00:00",
   "indicative_only": true,
-  "source_mode": "local_pair_mean",
-  "sources_ok": 2,
+  "source_mode": "local_trimmed_mean",
+  "sources_ok": 3,
   "sources_total": 4,
   "global_ref_21": null,
   "spread_pct": null,
   "prices": {
-    "24": 6545.71,
-    "22": 6000.24,
-    "21": 5727.5,
-    "18": 4909.29,
-    "14": 3818.33,
-    "gold_pound_8g_21": 45820.0,
-    "ounce_24_gram_equiv": 203594.47
+    "24": 6552.38,
+    "22": 6006.35,
+    "21": 5733.33,
+    "18": 4914.28,
+    "14": 3822.22,
+    "gold_pound_8g_21": 45866.64,
+    "ounce_24_gram_equiv": 203801.71
   },
   "debug_quotes": [
     {
@@ -33,9 +33,9 @@
     {
       "source": "gold_era",
       "url": "https://gold-era.eg/gold-price/",
-      "karat_21": null,
-      "ok": false,
-      "error": "screenshot_ocr_no_21k"
+      "karat_21": 5745.0,
+      "ok": true,
+      "error": null
     },
     {
       "source": "elamana_telegram",
