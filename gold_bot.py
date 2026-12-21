@@ -95,7 +95,7 @@ SHOT_PATH = Path("/tmp/gold_era_table.png")
 
 MAX_CACHE_AGE_HOURS = 48.0
 TG_CONCURRENCY_LIMIT = 2
-GLOBAL_BAND_TOL = 0.05
+GLOBAL_BAND_TOL = 0.07
 ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 
 logging.basicConfig(
@@ -524,6 +524,7 @@ async def _fetch_msagold_playwright_fallback(expected_21k: float | None = None) 
                 logger.info("[msagold:playwright] extracted 21K = %.2f", val)
                 return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": val, "ok": True, "error": None}
 
+            logger.info("[msagold] 21k_not_found in HTML (expected_21k=%s)", expected_21k)
             return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
     except Exception as exc:
         err_txt = _fmt_exc(exc)
@@ -778,7 +779,7 @@ async def _fetch_telegram_channel_async(
                 "error": None,
             }
 
-        if text_msgs_count < 10 and photo_msgs:
+        if photo_msgs and (text_msgs_count < 10 or cfg.name in ("omar_reda_telegram", "younan_telegram")):
             cfg.photo_shot_path.parent.mkdir(parents=True, exist_ok=True)
             for idx, msg in photo_msgs:
                 downloaded_path: Path | None = None
@@ -1075,7 +1076,7 @@ async def main(output_path: str | Path | None = None) -> None:
 
     if expected_21k is not None:
         web_anchors = [
-            v for v in raw_web_vals if abs(v - expected_21k) / expected_21k <= 0.08
+            v for v in raw_web_vals if abs(v - expected_21k) / expected_21k <= 0.10
         ]
         if len(web_anchors) >= 2:
             anchor_source = "web_median_global_guarded"
@@ -1106,7 +1107,7 @@ async def main(output_path: str | Path | None = None) -> None:
             norm_val, norm_tag, reject_reason = _normalize_tg_to_21k_with_anchor(
                 raw_tg_val,
                 anchors,
-                rel_tol=0.06,
+                rel_tol=GLOBAL_BAND_TOL,
             )
             if norm_val is not None:
                 normalized_tg_quotes.append(
