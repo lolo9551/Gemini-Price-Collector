@@ -1,3 +1,4 @@
+import argparse
 import asyncio
 import json
 import logging
@@ -137,42 +138,46 @@ def _is_ad_only_message(text: str) -> bool:
     return "view group" in norm or "مجوهرات الأمانة" in norm
 
 
-def _extract_21k_from_segment(segment: str) -> float | None:
-    if not segment:
+def _pick_higher_21k(candidates: list[float]) -> float | None:
+    valid = [round(v, 2) for v in candidates if 1500.0 <= v <= 25000.0]
+    if not valid:
         return None
+    k21_scale = [v for v in valid if v <= 12000.0]
+    pool = k21_scale if k21_scale else valid
+    return max(pool)
+
+
+def _extract_21k_candidates_from_segment(segment: str) -> list[float]:
+    if not segment:
+        return []
     s = re.sub(r"\s+", " ", _strip_contact_noise(_normalize_digits(segment))).strip()
 
-    sell_patterns = [
-        r"(?:البيع|بيع|sell)\s*[:：]?\s*(?:local\s*gold\s*)?عيار\s*21\D{0,35}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
+    patterns = [
+        r"(?:البيع|بيع|sell|الشراء|شراء|buy)\s*[:：]?\s*(?:local\s*gold\s*)?عيار\s*21\D{0,35}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
         r"(?:local\s*gold\s*)?عيار\s*21\D{0,35}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
         r"(?:local\s*gold\s*21|21\s*[kK]|21k|c21)\D{0,45}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
         r"(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)\D{0,35}(?:local\s*gold\s*21|عيار\s*21|21\s*[kK]|21k)",
     ]
-    for pat in sell_patterns:
+    found: list[float] = []
+    for pat in patterns:
         for m in re.finditer(pat, s, flags=re.IGNORECASE):
             val = _clean_num(m.group(1))
             if val is not None and 1500.0 <= val <= 25000.0:
-                return round(val, 2)
+                found.append(round(val, 2))
 
-    buy_patterns = [
-        r"(?:الشراء|شراء|buy)\s*[:：]?\s*(?:local\s*gold\s*)?عيار\s*21\D{0,35}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
-    ]
-    for pat in buy_patterns:
-        for m in re.finditer(pat, s, flags=re.IGNORECASE):
-            val = _clean_num(m.group(1))
-            if val is not None and 1500.0 <= val <= 25000.0:
-                return round(val, 2)
+    if found:
+        return found
 
     k24_patterns = [
-        r"(?:البيع|بيع|sell)\s*[:：]?\s*(?:local\s*gold\s*)?(?:عيار\s*24|24\s*[kK]|24k)\D{0,35}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
+        r"(?:البيع|بيع|sell|الشراء|شراء|buy)?\s*[:：]?\s*(?:local\s*gold\s*)?(?:عيار\s*24|24\s*[kK]|24k)\D{0,35}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
     ]
+    derived: list[float] = []
     for pat in k24_patterns:
         for m in re.finditer(pat, s, flags=re.IGNORECASE):
             val24 = _clean_num(m.group(1))
             if val24 is not None and 2000.0 <= val24 <= 30000.0:
-                return round(val24 * (21.0 / 24.0), 2)
-
-    return None
+                derived.append(round(val24 * (21.0 / 24.0), 2))
+    return derived
 
 
 def _extract_21k_from_text(text: str) -> float | None:
@@ -180,17 +185,21 @@ def _extract_21k_from_text(text: str) -> float | None:
         return None
 
     cleaned_text = _strip_contact_noise(text)
+    line_candidates: list[float] = []
 
     for line in cleaned_text.splitlines():
         norm_line = _normalize_digits(line)
         if any(k in norm_line.lower() for k in ("21", "24", "عيار", "sell", "buy", "egp", "جنيه")):
-            val = _extract_21k_from_segment(line)
-            if val is not None:
-                return val
+            line_candidates.extend(_extract_21k_candidates_from_segment(line))
 
-    val = _extract_21k_from_segment(cleaned_text)
-    if val is not None:
-        return val
+    picked = _pick_higher_21k(line_candidates)
+    if picked is not None:
+        return picked
+
+    seg_candidates = _extract_21k_candidates_from_segment(cleaned_text)
+    picked = _pick_higher_21k(seg_candidates)
+    if picked is not None:
+        return picked
 
     norm_all = _normalize_digits(cleaned_text).lower()
     if any(k in norm_all for k in ("البيع", "الشراء", "عيار", "21", "جنيه", "egp")):
@@ -200,35 +209,42 @@ def _extract_21k_from_text(text: str) -> float | None:
             if num is not None and 3500.0 <= num <= 9500.0:
                 nums.append(round(num, 2))
         if nums:
-            return round(statistics.median(nums), 2)
+            return max(nums)
 
     return None
 
 
-def _extract_sell_24_to_21_ratio_val(text: str) -> float | None:
+def _extract_24_to_21_ratio_higher_val(text: str) -> float | None:
     if not text or _is_ad_only_message(text):
         return None
     norm = re.sub(r"\s+", " ", _strip_contact_noise(_normalize_digits(text)))
 
-    m21_sell = re.search(
-        r"(?:البيع|بيع|sell)\s*[:：]?\s*عيار\s*21\D{0,30}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
+    vals_21: list[float] = []
+    for m in re.finditer(
+        r"(?:البيع|بيع|sell|الشراء|شراء|buy)?\s*[:：]?\s*عيار\s*21\D{0,30}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
         norm,
         flags=re.IGNORECASE,
-    )
-    m24_sell = re.search(
-        r"(?:البيع|بيع|sell)\s*[:：]?\s*عيار\s*24\D{0,30}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
-        norm,
-        flags=re.IGNORECASE,
-    )
-    if not (m21_sell and m24_sell):
-        return None
+    ):
+        v = _clean_num(m.group(1))
+        if v is not None and 1500.0 <= v <= 25000.0:
+            vals_21.append(round(v, 2))
 
-    v21 = _clean_num(m21_sell.group(1))
-    v24 = _clean_num(m24_sell.group(1))
-    if v21 and v24 and v21 > 0:
-        ratio = v24 / v21
-        if 1.11 <= ratio <= 1.18 and 1500.0 <= v21 <= 25000.0:
-            return round(v21, 2)
+    vals_24_derived: list[float] = []
+    for m in re.finditer(
+        r"(?:البيع|بيع|sell|الشراء|شراء|buy)?\s*[:：]?\s*عيار\s*24\D{0,30}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
+        norm,
+        flags=re.IGNORECASE,
+    ):
+        v24 = _clean_num(m.group(1))
+        if v24 is not None and 2000.0 <= v24 <= 30000.0:
+            vals_24_derived.append(round(v24 * (21.0 / 24.0), 2))
+
+    if vals_21 and vals_24_derived:
+        best_21 = max(vals_21)
+        best_derived = max(vals_24_derived)
+        ratio = (best_derived * (24.0 / 21.0)) / best_21
+        if 1.11 <= ratio <= 1.18:
+            return max(best_21, best_derived)
     return None
 
 
@@ -236,9 +252,9 @@ def _extract_tg_value_with_origin(text: str, base_origin: str) -> tuple[float | 
     direct = _extract_21k_from_text(text)
     if direct is not None:
         return direct, base_origin
-    ratio_sell = _extract_sell_24_to_21_ratio_val(text)
-    if ratio_sell is not None:
-        return ratio_sell, "ratio_24k_sell"
+    ratio_val = _extract_24_to_21_ratio_higher_val(text)
+    if ratio_val is not None:
+        return ratio_val, "ratio_24k_higher"
     return None, None
 
 
@@ -501,4 +517,64 @@ async def _fetch_telegram_preview_ocr_fallback(cfg: TelegramSourceConfig) -> tup
                 ocr_txt = await asyncio.to_thread(_ocr_table_fast, cfg.preview_shot_path)
                 val, origin = _extract_tg_value_with_origin(ocr_txt, "preview_ocr")
                 if val is not None:
-                    logger.
+                    logger.info("[%s:preview_ocr] extracted 21K = %.2f", cfg.name, val)
+                    return val, origin
+    except Exception:
+        return None, None
+    finally:
+        _safe_unlink(cfg.preview_shot_path)
+        if browser is not None:
+            try:
+                await browser.close()
+            except Exception:
+                pass
+    return None, None
+
+
+def _message_score(txt: str, val: float) -> float:
+    cleaned = _strip_contact_noise(_normalize_digits(txt))
+    low = cleaned.lower()
+    score = 0.0
+    if "الأسعار" in cleaned or "اسعار" in cleaned:
+        score += 4.0
+    if "البيع" in cleaned or "بيع" in cleaned or "sell" in low:
+        score += 5.0
+    if "الشراء" in cleaned or "شراء" in cleaned or "buy" in low:
+        score += 3.0
+    if "عيار" in cleaned:
+        score += 3.0
+    if "21" in cleaned:
+        score += 5.0
+    if "24" in cleaned:
+        score += 2.0
+    if "جنيه" in cleaned or "egp" in low:
+        score += 2.0
+    if val >= 6150.0:
+        score -= 4.0
+    return score
+
+
+async def _fetch_telegram_channel_async(
+    client: TelegramClient,
+    cfg: TelegramSourceConfig,
+) -> dict[str, Any]:
+    try:
+        entity = await client.get_entity(cfg.entity)
+        messages = await client.get_messages(entity, limit=60)
+
+        candidates: list[tuple[float, int, float, str]] = []
+        photo_msgs = []
+        text_msgs_count = 0
+
+        for idx, msg in enumerate(messages):
+            txt = (
+                getattr(msg, "message", None)
+                or getattr(msg, "raw_text", None)
+                or getattr(msg, "text", None)
+                or ""
+            )
+            if txt.strip():
+                text_msgs_count += 1
+            val, origin = _extract_tg_value_with_origin(txt, "direct_21k_text")
+            if val is not None and origin is not None:
+                sig_score = _message_score(txt
