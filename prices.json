@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-21T15:40:15.078507+00:00",
+  "updated_at": "2026-12-21T15:44:41.092679+00:00",
   "indicative_only": true,
   "source_mode": "local_pair_mean",
   "sources_ok": 2,
@@ -35,7 +35,7 @@
       "url": "https://gold-era.eg/gold-price/",
       "karat_21": null,
       "ok": false,
-      "error": "js_or_waf_blocked_no_api_found"
+      "error": "screenshot_ocr_no_21k"
     },
     {
       "source": "elamana_telegram",
