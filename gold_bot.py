@@ -30,7 +30,7 @@ except Exception:  # pragma: no cover
     TelegramClient = None
     StringSession = None
 
-GOLDBULLION_URL = "https://goldbullioneg.com/"
+GOLDBULLION_URL = "https://goldbullioneg.com/%d8%a3%d8%b3%d8%b9%d8%a7%d8%b1-%d8%a7%d9%84%d8%b0%d9%87%d8%a8/"
 MSAGOLD_URL = "https://msagold.com/"
 GOLD_ERA_URL = "https://gold-era.eg/gold-price/"
 TROY_OUNCE_GRAMS = 31.1034768
@@ -359,7 +359,7 @@ def _extract_21k_from_text(
 
     for line in cleaned_text.splitlines():
         norm_line = _normalize_digits(line)
-        if any(k in norm_line.lower() for k in ("21", "24", "عيار", "sell", "buy", "egp", "جنيه")):
+        if any(k in norm_line.lower() for k in ("21", "24", "عيار", "local gold", "sell", "buy", "egp", "جنيه")):
             line_candidates.extend(_extract_21k_candidates_from_segment(line, expected_21k))
 
     if line_candidates:
@@ -462,19 +462,53 @@ def _strip_tags(html: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+def _extract_goldbullion_21k_from_html(html: str, expected_21k: float | None = None) -> float | None:
+    """Extract 21K price from Gold Bullion EG HTML table rows first, then text fallback."""
+    rows = re.findall(r"<tr[^>]*>(.*?)</tr>", html, flags=re.S | re.I)
+    for row in rows:
+        cells = [
+            re.sub(r"\s+", " ", _normalize_digits(_strip_tags(c))).strip()
+            for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, flags=re.S | re.I)
+        ]
+        if not cells:
+            continue
+        joined = " | ".join(cells)
+        if "21" in joined and ("عيار" in joined or "ذهب" in joined or "21k" in joined.lower()):
+            nums: list[float] = []
+            for c in cells:
+                for m in re.finditer(r"\b(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)\b", c):
+                    v = _clean_num(m.group(1))
+                    if v is not None and 4200.0 <= v <= 6500.0:
+                        nums.append(round(v, 2))
+            if nums:
+                if expected_21k:
+                    near = [n for n in nums if abs(n - expected_21k) / expected_21k <= GLOBAL_BAND_TOL]
+                    if near:
+                        return min(near) if len(near) >= 2 and (max(near) - min(near)) <= 120 else max(near)
+                # Prefer the lower/sell-side value if a close pair is present, else max
+                s_nums = sorted(nums)
+                if len(s_nums) >= 2 and (s_nums[1] - s_nums[0]) <= 120:
+                    return s_nums[0]
+                return max(nums)
+
+    text = _strip_tags(html)
+    return _extract_21k_from_text(text, expected_21k=expected_21k)
+
+
 def fetch_goldbullioneg(expected_21k: float | None = None) -> dict[str, Any]:
-    try:
-        html = _fetch_html(GOLDBULLION_URL)
-        text = _strip_tags(html)
-        val = _extract_21k_from_text(text, expected_21k=expected_21k)
-        if val is not None:
-            logger.info("[goldbullioneg] extracted 21K = %.2f from %s", val, GOLDBULLION_URL)
-            return {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": val, "ok": True, "error": None}
-        return {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
-    except Exception as exc:
-        err_txt = _fmt_exc(exc)
-        logger.warning("[goldbullioneg] fetch error: %s", err_txt)
-        return {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": None, "ok": False, "error": err_txt}
+    urls = (GOLDBULLION_URL, "https://goldbullioneg.com/")
+    last_err = "21k_not_found"
+    for url in urls:
+        try:
+            html = _fetch_html(url)
+            val = _extract_goldbullion_21k_from_html(html, expected_21k=expected_21k)
+            if val is not None:
+                logger.info("[goldbullioneg] extracted 21K = %.2f from %s", val, url)
+                return {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": val, "ok": True, "error": None}
+        except Exception as exc:
+            last_err = _fmt_exc(exc)
+            logger.warning("[goldbullioneg] fetch error (%s): %s", url, last_err)
+    return {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": None, "ok": False, "error": last_err}
 
 
 def fetch_msagold(expected_21k: float | None = None) -> dict[str, Any]:
@@ -860,6 +894,18 @@ def _ocr_table_fast(img_path: Path, expected_21k: float | None = None) -> str:
 
 
 async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, Any]:
+    # Fast HTTP pass first (English & Arabic pages sometimes render Local Gold 21 directly)
+    for url in (GOLD_ERA_URL, "https://gold-era.eg/ar/gold-price/"):
+        try:
+            html_txt = await asyncio.to_thread(_fetch_html, url, 10, 0)
+            txt = _strip_tags(html_txt)
+            val = _extract_21k_from_text(txt, expected_21k=expected_21k, allow_loose_fallback=True)
+            if val is not None:
+                logger.info("[gold_era:http] extracted 21K = %.2f from %s", val, url)
+                return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
+        except Exception:
+            continue
+
     if async_playwright is None:
         return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": "playwright_not_installed"}
 
@@ -880,22 +926,24 @@ async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, 
 
             await page.goto(GOLD_ERA_URL, wait_until="domcontentloaded", timeout=20000)
             try:
-                await page.wait_for_selector("table", timeout=6000)
+                await page.wait_for_selector("table, [class*='price'], [class*='gold']", timeout=7000)
             except Exception:
                 pass
 
-            for _ in range(2):
+            for _ in range(3):
                 rows_text = await page.evaluate(
                     """() => {
-                        const rows = Array.from(document.querySelectorAll('table tr'));
-                        return rows.map(r => (r.innerText || '').replace(/\\t+/g, ' | ').trim()).join('\\n');
+                        const rows = Array.from(document.querySelectorAll('table tr, [role="row"], .price-row, .gold-row'));
+                        const tableLines = rows.map(r => (r.innerText || '').replace(/\t+/g, ' | ').trim()).filter(Boolean);
+                        const bodyTxt = (document.body && document.body.innerText) ? document.body.innerText : '';
+                        return tableLines.join('\n') + '\n' + bodyTxt;
                     }"""
                 )
-                val = _extract_21k_from_text(rows_text, expected_21k=expected_21k)
+                val = _extract_21k_from_text(rows_text, expected_21k=expected_21k, allow_loose_fallback=True)
                 if val is not None:
                     logger.info("[gold_era:dom_table] extracted 21K = %.2f", val)
                     return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
-                await page.wait_for_timeout(800)
+                await page.wait_for_timeout(900)
 
             SHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
             table_loc = page.locator("table").first
@@ -905,8 +953,31 @@ async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, 
             else:
                 await page.screenshot(path=str(SHOT_PATH), full_page=False)
 
-        ocr_text = await asyncio.to_thread(_ocr_table_fast, SHOT_PATH, expected_21k)
-        val = _extract_21k_from_text(ocr_text, expected_21k=expected_21k)
+        # Try clean crop + inverted crop for Gold Era's dark table ("Local Gold 21" -> 5,735)
+        def _ocr_gold_era_img(path: Path) -> float | None:
+            try:
+                base = Image.open(path).convert("L")
+                w, h = base.size
+                if w < 10 or h < 10:
+                    return None
+                variants = []
+                up = base.resize((w * 2, h * 2), Image.Resampling.LANCZOS) if max(w, h) < 1600 else base
+                variants.append(ImageEnhance.Contrast(ImageOps.autocontrast(up)).enhance(1.8))
+                variants.append(ImageOps.autocontrast(ImageOps.invert(up)))
+                for v_img in variants:
+                    for psm in (6, 4):
+                        try:
+                            txt = pytesseract.image_to_string(v_img, config=f"--psm {psm} -l eng", timeout=4)
+                        except Exception:
+                            continue
+                        val = _extract_21k_from_text(txt, expected_21k=expected_21k, allow_loose_fallback=True)
+                        if val is not None:
+                            return val
+                return None
+            except Exception:
+                return None
+
+        val = await asyncio.to_thread(_ocr_gold_era_img, SHOT_PATH)
         if val is not None:
             logger.info("[gold_era:table_ocr] extracted 21K = %.2f", val)
             return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
