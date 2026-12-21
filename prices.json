@@ -1,9 +1,9 @@
 {
-  "updated_at": "2026-12-21T22:25:53.105802+00:00",
+  "updated_at": "2026-12-21T22:27:20.277131+00:00",
   "indicative_only": true,
   "source_mode": "local_trimmed_mean",
   "anchor_source": "web_median_global_guarded",
-  "sources_ok": 10,
+  "sources_ok": 9,
   "sources_total": 11,
   "global_ref_21": 5506.73,
   "global_ref_meta": {
@@ -17,13 +17,13 @@
   },
   "spread_pct": 3.93,
   "prices": {
-    "24": 6540.47,
-    "22": 5995.43,
-    "21": 5722.91,
-    "18": 4905.35,
-    "14": 3815.27,
-    "gold_pound_8g_21": 45783.28,
-    "ounce_24_gram_equiv": 203431.36
+    "24": 6540.94,
+    "22": 5995.86,
+    "21": 5723.32,
+    "18": 4905.7,
+    "14": 3815.55,
+    "gold_pound_8g_21": 45786.56,
+    "ounce_24_gram_equiv": 203445.98
   },
   "debug_quotes": [
     {
@@ -36,9 +36,9 @@
     {
       "source": "msagold",
       "url": "https://msagold.com/",
-      "karat_21": 5720.0,
-      "ok": true,
-      "error": null
+      "karat_21": null,
+      "ok": false,
+      "error": "pw_err:Error:Page.evaluate: SyntaxError: Invalid or unexpected token\n    at eval (<anonymous>)\n    at UtilityScript.evaluate (<anonymous>:377:30)\n    at UtilityScript.<anonymous> (<anonymous>:1:47)"
     },
     {
       "source": "gold_era",
@@ -50,7 +50,7 @@
     {
       "source": "golden_circle",
       "url": "https://golden-circle.net/ar/prices",
-      "karat_21": 5723.46,
+      "karat_21": 5723.39,
       "ok": true,
       "error": null
     },
