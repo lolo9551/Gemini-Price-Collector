@@ -178,16 +178,13 @@ def _normalize_tg_to_21k_with_anchor(
     if anchor <= 0:
         return None, None, "invalid_anchor"
 
-    # 1) تطابق مباشر كعيار 21 (يعمل لأي مستوى سعري مستقبلي)
     if abs(tg_val - anchor) / anchor <= rel_tol:
         return round(tg_val, 2), "direct_21k", None
 
-    # 2) احتمال التباس عيار 24: نختبر هل (tg_val * 21/24) يطابق المرجع النسبي
     as_21_from_24 = tg_val * (21.0 / 24.0)
     if abs(as_21_from_24 - anchor) / anchor <= rel_tol:
         return round(as_21_from_24, 2), "derived_from_24k", None
 
-    # 3) احتمال التباس عيار 18
     as_21_from_18 = tg_val * (21.0 / 18.0)
     if abs(as_21_from_18 - anchor) / anchor <= rel_tol:
         return round(as_21_from_18, 2), "derived_from_18k", None
@@ -249,107 +246,4 @@ def fetch_msagold() -> dict[str, Any]:
             return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": val, "ok": True, "error": None}
         return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
     except Exception as exc:
-        logger.warning("[msagold] fetch error: %s", exc)
-        return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": None, "ok": False, "error": str(exc)}
-
-
-def _ocr_table_fast(img_path: Path) -> str:
-    img = Image.open(img_path).convert("L")
-    w, h = img.size
-    if max(w, h) < 1600:
-        img = img.resize((w * 2, h * 2), Image.Resampling.LANCZOS)
-    img = ImageEnhance.Contrast(ImageOps.autocontrast(img)).enhance(1.6)
-
-    for lang in ("eng+ara", "eng"):
-        try:
-            txt = pytesseract.image_to_string(img, config=f"--psm 6 -l {lang}")
-            if _extract_21k_from_text(txt) is not None:
-                return txt
-        except Exception:
-            continue
-    return ""
-
-
-async def _fetch_gold_era_async() -> dict[str, Any]:
-    if async_playwright is None:
-        return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": "playwright_not_installed"}
-
-    try:
-        async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=True)
-            context = await browser.new_context(
-                user_agent=(
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/131.0.0.0 Safari/537.36"
-                ),
-                viewport={"width": 1366, "height": 900},
-            )
-            page = await context.new_page()
-            page.set_default_timeout(25000)
-
-            await page.goto(GOLD_ERA_URL, wait_until="domcontentloaded", timeout=30000)
-            try:
-                await page.wait_for_selector("table", timeout=12000)
-            except Exception:
-                pass
-
-            for _ in range(3):
-                rows_text = await page.evaluate(
-                    """() => {
-                        const rows = Array.from(document.querySelectorAll('table tr'));
-                        return rows.map(r => (r.innerText || '').trim()).join('\\n');
-                    }"""
-                )
-                val = _extract_21k_from_text(rows_text)
-                if val is not None:
-                    logger.info("[gold_era:dom_table] extracted 21K = %.2f", val)
-                    await browser.close()
-                    return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
-                await page.wait_for_timeout(1200)
-
-            body_text = await page.evaluate("() => document.body ? document.body.innerText : ''")
-            val = _extract_21k_from_text(body_text)
-            if val is not None:
-                logger.info("[gold_era:rendered] extracted 21K = %.2f", val)
-                await browser.close()
-                return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
-
-            SHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
-            table_loc = page.locator("table").first
-            if await table_loc.count() > 0:
-                await table_loc.scroll_into_view_if_needed()
-                await table_loc.screenshot(path=str(SHOT_PATH))
-            else:
-                await page.screenshot(path=str(SHOT_PATH), full_page=False)
-
-            await browser.close()
-
-            ocr_text = await asyncio.to_thread(_ocr_table_fast, SHOT_PATH)
-            val = _extract_21k_from_text(ocr_text)
-            if val is not None:
-                logger.info("[gold_era:table_ocr] extracted 21K = %.2f", val)
-                return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
-
-            return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": "table_ocr_no_21k"}
-    except Exception as exc:
-        logger.warning("[gold_era] error: %s", exc)
-        return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": str(exc)}
-
-
-async def _fetch_elamana_preview_ocr_fallback() -> float | None:
-    if async_playwright is None:
-        return None
-    try:
-        async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=True)
-            context = await browser.new_context(
-                user_agent=(
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/131.0.0.0 Safari/537.36"
-                ),
-                viewport={"width": 900, "height": 1100},
-            )
-            page = await context.new_page()
-            page.set_default_timeout(1200
+        logger.warning("[msagold] fetch error: %
