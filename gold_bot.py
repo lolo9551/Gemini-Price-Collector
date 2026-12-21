@@ -6,6 +6,7 @@ import re
 import statistics
 import time
 import urllib.request
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -28,14 +29,65 @@ except Exception:  # pragma: no cover
 GOLDBULLION_URL = "https://goldbullioneg.com/"
 MSAGOLD_URL = "https://msagold.com/"
 GOLD_ERA_URL = "https://gold-era.eg/gold-price/"
-ELAMANA_TG_URL = "https://t.me/elamanaAm"
-ELAMANA_TG_PREVIEW_URL = "https://t.me/s/elamanaAm"
-ELAMANA_TG_ENTITY = "elamanaAm"
+
+
+@dataclass(frozen=True)
+class TelegramSourceConfig:
+    name: str
+    entity: str
+    photo_shot_path: Path
+    preview_shot_path: Path
+
+    @property
+    def url(self) -> str:
+        return f"https://t.me/{self.entity}"
+
+    @property
+    def preview_url(self) -> str:
+        return f"https://t.me/s/{self.entity}"
+
+
+TELEGRAM_SOURCES: tuple[TelegramSourceConfig, ...] = (
+    TelegramSourceConfig(
+        name="elamana_telegram",
+        entity="elamanaAm",
+        photo_shot_path=Path("/tmp/elamana_tg.jpg"),
+        preview_shot_path=Path("/tmp/elamana_preview.png"),
+    ),
+    TelegramSourceConfig(
+        name="omar_reda_telegram",
+        entity="Omar_Reda_jewelery",
+        photo_shot_path=Path("/tmp/omar_reda_tg.jpg"),
+        preview_shot_path=Path("/tmp/omar_reda_preview.png"),
+    ),
+    TelegramSourceConfig(
+        name="younan_telegram",
+        entity="younangold",
+        photo_shot_path=Path("/tmp/younan_tg.jpg"),
+        preview_shot_path=Path("/tmp/younan_preview.png"),
+    ),
+    TelegramSourceConfig(
+        name="mahmoud_heaba_telegram",
+        entity="mahmoudheaba",
+        photo_shot_path=Path("/tmp/mahmoud_heaba_tg.jpg"),
+        preview_shot_path=Path("/tmp/mahmoud_heaba_preview.png"),
+    ),
+    TelegramSourceConfig(
+        name="elsaadany_telegram",
+        entity="Elsaadanyjewellery",
+        photo_shot_path=Path("/tmp/elsaadany_tg.jpg"),
+        preview_shot_path=Path("/tmp/elsaadany_preview.png"),
+    ),
+    TelegramSourceConfig(
+        name="selema_gold_telegram",
+        entity="selemagoldegypt",
+        photo_shot_path=Path("/tmp/selema_gold_tg.jpg"),
+        preview_shot_path=Path("/tmp/selema_gold_preview.png"),
+    ),
+)
 
 OUTPUT_PATH = Path("prices.json")
 SHOT_PATH = Path("/tmp/gold_era_table.png")
-TG_SHOT_PATH = Path("/tmp/elamana_tg.jpg")
-TG_PREVIEW_SHOT_PATH = Path("/tmp/elamana_preview.png")
 
 MAX_CACHE_AGE_HOURS = 48.0
 ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
@@ -114,7 +166,7 @@ def _extract_21k_from_segment(segment: str) -> float | None:
                 return round(val, 2)
 
     k24_patterns = [
-        r"(?:البيع|بيع|sell|الشراء|شراء|buy)?\s*[:：]?\s*(?:local\s*gold\s*)?(?:عيار\s*24|24\s*[kK]|24k)\D{0,35}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
+        r"(?:البيع|بيع|sell)\s*[:：]?\s*(?:local\s*gold\s*)?(?:عيار\s*24|24\s*[kK]|24k)\D{0,35}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
     ]
     for pat in k24_patterns:
         for m in re.finditer(pat, s, flags=re.IGNORECASE):
@@ -155,23 +207,42 @@ def _extract_21k_from_text(text: str) -> float | None:
     return None
 
 
-def _extract_internal_24_to_21_ratio_val(text: str) -> float | None:
-    if not text:
+def _extract_sell_24_to_21_ratio_val(text: str) -> float | None:
+    """Fallback ratio check anchored strictly to sell-side 24K and 21K quotes."""
+    if not text or _is_ad_only_message(text):
         return None
     norm = re.sub(r"\s+", " ", _strip_contact_noise(_normalize_digits(text)))
 
-    m21 = re.search(r"عيار\s*21\D{0,30}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)", norm)
-    m24 = re.search(r"عيار\s*24\D{0,30}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)", norm)
-    if not (m21 and m24):
+    m21_sell = re.search(
+        r"(?:البيع|بيع|sell)\s*[:：]?\s*عيار\s*21\D{0,30}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
+        norm,
+        flags=re.IGNORECASE,
+    )
+    m24_sell = re.search(
+        r"(?:البيع|بيع|sell)\s*[:：]?\s*عيار\s*24\D{0,30}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
+        norm,
+        flags=re.IGNORECASE,
+    )
+    if not (m21_sell and m24_sell):
         return None
 
-    v21 = _clean_num(m21.group(1))
-    v24 = _clean_num(m24.group(1))
+    v21 = _clean_num(m21_sell.group(1))
+    v24 = _clean_num(m24_sell.group(1))
     if v21 and v24 and v21 > 0:
         ratio = v24 / v21
         if 1.11 <= ratio <= 1.18 and 1500.0 <= v21 <= 25000.0:
             return round(v21, 2)
     return None
+
+
+def _extract_tg_value_with_origin(text: str, base_origin: str) -> tuple[float | None, str | None]:
+    direct = _extract_21k_from_text(text)
+    if direct is not None:
+        return direct, base_origin
+    ratio_sell = _extract_sell_24_to_21_ratio_val(text)
+    if ratio_sell is not None:
+        return ratio_sell, "ratio_24k_sell"
+    return None, None
 
 
 def _normalize_tg_to_21k_with_anchor(
@@ -321,331 +392,3 @@ async def _fetch_gold_era_async() -> dict[str, Any]:
             if val is not None:
                 logger.info("[gold_era:rendered] extracted 21K = %.2f", val)
                 await browser.close()
-                return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
-
-            SHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
-            table_loc = page.locator("table").first
-            if await table_loc.count() > 0:
-                await table_loc.scroll_into_view_if_needed()
-                await table_loc.screenshot(path=str(SHOT_PATH))
-            else:
-                await page.screenshot(path=str(SHOT_PATH), full_page=False)
-
-            await browser.close()
-
-            ocr_text = await asyncio.to_thread(_ocr_table_fast, SHOT_PATH)
-            val = _extract_21k_from_text(ocr_text)
-            if val is not None:
-                logger.info("[gold_era:table_ocr] extracted 21K = %.2f", val)
-                return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "ok": True, "error": None}
-
-            return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": "table_ocr_no_21k"}
-    except Exception as exc:
-        logger.warning("[gold_era] error: %s", exc)
-        return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": str(exc)}
-
-
-async def _fetch_elamana_preview_ocr_fallback() -> float | None:
-    if async_playwright is None:
-        return None
-    try:
-        async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=True)
-            context = await browser.new_context(
-                user_agent=(
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/131.0.0.0 Safari/537.36"
-                ),
-                viewport={"width": 900, "height": 1100},
-            )
-            page = await context.new_page()
-            page.set_default_timeout(12000)
-            await page.goto(ELAMANA_TG_PREVIEW_URL, wait_until="domcontentloaded", timeout=15000)
-            await page.wait_for_timeout(1000)
-
-            cards = page.locator(".tgme_widget_message_wrap")
-            count = await cards.count()
-            TG_PREVIEW_SHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
-
-            for idx in range(count - 1, max(-1, count - 5), -1):
-                card = cards.nth(idx)
-                card_txt = (await card.inner_text()) or ""
-                if _is_ad_only_message(card_txt):
-                    continue
-                val = _extract_internal_24_to_21_ratio_val(card_txt) or _extract_21k_from_text(card_txt)
-                if val is not None:
-                    await browser.close()
-                    logger.info("[elamana_telegram:preview_dom] extracted 21K = %.2f", val)
-                    return val
-                await card.scroll_into_view_if_needed()
-                await card.screenshot(path=str(TG_PREVIEW_SHOT_PATH))
-                ocr_txt = await asyncio.to_thread(_ocr_table_fast, TG_PREVIEW_SHOT_PATH)
-                val = _extract_internal_24_to_21_ratio_val(ocr_txt) or _extract_21k_from_text(ocr_txt)
-                if val is not None:
-                    await browser.close()
-                    logger.info("[elamana_telegram:preview_ocr] extracted 21K = %.2f", val)
-                    return val
-
-            await browser.close()
-    except Exception:
-        return None
-    return None
-
-
-def _message_score(txt: str) -> int:
-    cleaned = _strip_contact_noise(_normalize_digits(txt))
-    low = cleaned.lower()
-    score = 0
-    if "الأسعار" in cleaned or "اسعار" in cleaned:
-        score += 4
-    if "البيع" in cleaned or "بيع" in cleaned or "sell" in low:
-        score += 5
-    if "الشراء" in cleaned or "شراء" in cleaned or "buy" in low:
-        score += 3
-    if "عيار" in cleaned:
-        score += 3
-    if "21" in cleaned:
-        score += 5
-    if "24" in cleaned:
-        score += 2
-    if "جنيه" in cleaned or "egp" in low:
-        score += 2
-    return score
-
-
-async def _fetch_elamana_async() -> dict[str, Any]:
-    api_id_raw = (os.getenv("TG_API_ID") or "").strip()
-    api_hash = (os.getenv("TG_API_HASH") or "").strip()
-    raw_session = os.getenv("TG_SESSION") or ""
-    session_str = "".join(raw_session.split())
-
-    if not api_id_raw or not api_hash or not session_str:
-        return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": None, "ok": False, "error": "secrets_not_configured"}
-
-    if TelegramClient is None or StringSession is None:
-        return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": None, "ok": False, "error": "telethon_not_installed"}
-
-    try:
-        api_id = int(api_id_raw)
-        logger.info("[elamana_telegram] session_len=%d", len(session_str))
-        client = TelegramClient(StringSession(session_str), api_id, api_hash)
-        await client.connect()
-        try:
-            if not await client.is_user_authorized():
-                return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": None, "ok": False, "error": "session_unauthorized"}
-
-            entity = await client.get_entity(ELAMANA_TG_ENTITY)
-            messages = await client.get_messages(entity, limit=60)
-
-            candidates: list[tuple[float, int, float]] = []
-            photo_msgs = []
-            text_msgs_count = 0
-
-            for idx, msg in enumerate(messages):
-                txt = (
-                    getattr(msg, "message", None)
-                    or getattr(msg, "raw_text", None)
-                    or getattr(msg, "text", None)
-                    or ""
-                )
-                if txt.strip():
-                    text_msgs_count += 1
-                val = _extract_internal_24_to_21_ratio_val(txt) or _extract_21k_from_text(txt)
-                if val is not None:
-                    sig_score = _message_score(txt)
-                    msg_id = int(getattr(msg, "id", 0) or 0)
-                    recency_bonus = max(0.0, 25.0 - (idx * 0.4))
-                    total_score = sig_score * 2.5 + recency_bonus
-                    candidates.append((total_score, msg_id, val))
-                elif getattr(msg, "photo", None) is not None and len(photo_msgs) < 3:
-                    photo_msgs.append((idx, msg))
-
-            if candidates:
-                candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
-                best_val = candidates[0][2]
-                logger.info("[elamana_telegram] extracted 21K = %.2f (text_msgs=%d)", best_val, text_msgs_count)
-                return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": best_val, "ok": True, "error": None}
-
-            TG_SHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
-            for idx, msg in photo_msgs:
-                try:
-                    downloaded = await client.download_media(msg, file=str(TG_SHOT_PATH))
-                    if downloaded:
-                        ocr_txt = await asyncio.to_thread(_ocr_table_fast, Path(downloaded))
-                        val = _extract_internal_24_to_21_ratio_val(ocr_txt) or _extract_21k_from_text(ocr_txt)
-                        if val is not None:
-                            logger.info("[elamana_telegram:ocr] extracted 21K = %.2f (idx=%d)", val, idx)
-                            return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": val, "ok": True, "error": None}
-                except Exception:
-                    continue
-
-            preview_val = await asyncio.wait_for(_fetch_elamana_preview_ocr_fallback(), timeout=18)
-            if preview_val is not None:
-                return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": preview_val, "ok": True, "error": None}
-
-            logger.info("[elamana_telegram] no_21k (msgs=%d, text_msgs=%d, photos=%d)", len(messages), text_msgs_count, len(photo_msgs))
-            return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": None, "ok": False, "error": "karat_21_not_found_in_tg"}
-        finally:
-            await client.disconnect()
-    except Exception as exc:
-        logger.warning("[elamana_telegram] error: %s", exc)
-        return {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": None, "ok": False, "error": str(exc)}
-
-
-def _compute_trimmed_mean(values: list[float]) -> float:
-    if len(values) >= 3:
-        ordered = sorted(values)
-        return round(statistics.mean(ordered[1:-1]), 2)
-    return round(statistics.mean(values), 2)
-
-
-def _derive_karats(k21: float) -> dict[str, float]:
-    k24 = round(k21 * (24.0 / 21.0), 2)
-    k22 = round(k21 * (22.0 / 21.0), 2)
-    k18 = round(k21 * (18.0 / 21.0), 2)
-    k14 = round(k21 * (14.0 / 21.0), 2)
-    pound_8g = round(k21 * 8.0, 2)
-    ounce_24_equiv = round(k24 * 31.1034768, 2)
-    return {
-        "24": k24,
-        "22": k22,
-        "21": round(k21, 2),
-        "18": k18,
-        "14": k14,
-        "gold_pound_8g_21": pound_8g,
-        "ounce_24_gram_equiv": ounce_24_equiv,
-    }
-
-
-def _load_previous_prices() -> dict[str, Any] | None:
-    if not OUTPUT_PATH.exists():
-        return None
-    try:
-        return json.loads(OUTPUT_PATH.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-
-
-def _get_fresh_cache_anchor(previous: dict[str, Any] | None) -> tuple[float | None, bool]:
-    if not previous or not isinstance(previous.get("prices"), dict):
-        return None, False
-    raw_21 = previous["prices"].get("21")
-    if not isinstance(raw_21, (int, float)) or raw_21 <= 0:
-        return None, False
-
-    updated_raw = previous.get("updated_at")
-    if isinstance(updated_raw, str):
-        try:
-            dt = datetime.fromisoformat(updated_raw.replace("Z", "+00:00"))
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            age_hours = (datetime.now(timezone.utc) - dt).total_seconds() / 3600.0
-            if age_hours > MAX_CACHE_AGE_HOURS:
-                return float(raw_21), False
-        except Exception:
-            return None, False
-
-    return float(raw_21), True
-
-
-async def main() -> None:
-    previous = _load_previous_prices()
-
-    q_bullion = fetch_goldbullioneg()
-    q_msa = fetch_msagold()
-
-    era_task = asyncio.wait_for(_fetch_gold_era_async(), timeout=40)
-    tg_task = asyncio.wait_for(_fetch_elamana_async(), timeout=50)
-    results = await asyncio.gather(era_task, tg_task, return_exceptions=True)
-
-    q_era = (
-        results[0]
-        if isinstance(results[0], dict)
-        else {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": str(results[0])}
-    )
-    q_tg = (
-        results[1]
-        if isinstance(results[1], dict)
-        else {"source": "elamana_telegram", "url": ELAMANA_TG_URL, "karat_21": None, "ok": False, "error": str(results[1])}
-    )
-
-    quotes = [q_bullion, q_msa, q_era, q_tg]
-
-    web_anchors = [
-        float(q["karat_21"])
-        for q in (q_bullion, q_msa, q_era)
-        if q["ok"] and isinstance(q["karat_21"], (int, float))
-    ]
-
-    cache_val, cache_fresh = _get_fresh_cache_anchor(previous)
-    anchor_source = "web_median" if web_anchors else ("fresh_cache" if cache_fresh else "none")
-    anchors = web_anchors if web_anchors else ([cache_val] if cache_fresh and cache_val is not None else [])
-
-    if q_tg["ok"] and isinstance(q_tg["karat_21"], (int, float)):
-        raw_tg_val = float(q_tg["karat_21"])
-        norm_val, norm_tag, reject_reason = _normalize_tg_to_21k_with_anchor(
-            raw_tg_val, anchors, rel_tol=0.06
-        )
-        if norm_val is not None:
-            q_tg = {
-                **q_tg,
-                "karat_21": norm_val,
-                "raw_karat_21": raw_tg_val,
-                "tg_norm_mode": norm_tag,
-                "tg_anchor_source": anchor_source,
-                "error": None,
-            }
-        else:
-            q_tg = {
-                **q_tg,
-                "karat_21": None,
-                "raw_karat_21": raw_tg_val,
-                "ok": False,
-                "tg_norm_mode": None,
-                "tg_anchor_source": anchor_source,
-                "error": reject_reason,
-            }
-        quotes[-1] = q_tg
-
-    valid_vals = [q["karat_21"] for q in quotes if q["ok"] and isinstance(q["karat_21"], (int, float))]
-    sources_ok = len(valid_vals)
-
-    if valid_vals:
-        k21 = _compute_trimmed_mean([float(v) for v in valid_vals])
-        prices = _derive_karats(k21)
-        source_mode = "local_trimmed_mean" if sources_ok >= 2 else "single_source"
-    elif cache_val is not None:
-        k21 = round(cache_val, 2)
-        prices = previous["prices"] if isinstance(previous, dict) and isinstance(previous.get("prices"), dict) else _derive_karats(k21)
-        source_mode = "cached_fallback" if cache_fresh else "stale_cached_fallback"
-    else:
-        k21 = 0.0
-        prices = _derive_karats(0.0)
-        source_mode = "no_data"
-
-    payload = {
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-        "indicative_only": True,
-        "source_mode": source_mode,
-        "anchor_source": anchor_source,
-        "sources_ok": sources_ok,
-        "sources_total": len(quotes),
-        "global_ref_21": None,
-        "spread_pct": None,
-        "prices": prices,
-        "debug_quotes": quotes,
-    }
-
-    OUTPUT_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    logger.info("Wrote %s | mode=%s | anchor=%s | ok=%d/%d | 21K=%.2f", OUTPUT_PATH, source_mode, anchor_source, sources_ok, len(quotes), k21)
-
-
-def run_bot(output_path: str | Path = "prices.json") -> None:
-    global OUTPUT_PATH
-    OUTPUT_PATH = Path(output_path)
-    asyncio.run(main())
-
-
-if __name__ == "__main__":
-    run_bot()
