@@ -50,19 +50,21 @@ class QuoteResult:
 
 
 def normalize_text(raw: str) -> str:
-    cleaned = raw.translate(ARABIC_DIGITS).replace(",", " ")
+    cleaned = raw.translate(ARABIC_DIGITS).replace(",", "")
     return " ".join(cleaned.split())
 
 
 def debug_snippets(html: str, name: str) -> None:
     soup = BeautifulSoup(html, "html.parser")
     text = normalize_text(soup.get_text(" ", strip=True))
-    idx = text.find("21")
+    idx = text.find("عيار 21")
+    if idx == -1:
+        idx = text.find("21")
     if idx == -1:
         logger.info("[%s] snippet around 21: NO_21 (len=%d)", name, len(text))
         return
     start = max(0, idx - 90)
-    end = min(len(text), idx + 140)
+    end = min(len(text), idx + 150)
     logger.info("[%s] snippet around 21: %s", name, text[start:end])
 
 
@@ -76,17 +78,30 @@ def extract_price_in_range(text: str, low: float = 2000.0, high: float = 15000.0
 
 def parse_msagold(html: str) -> Optional[float]:
     soup = BeautifulSoup(html, "html.parser")
+
+    # 1) Try standard table rows first
     for row in soup.select("table tr"):
         cells = [normalize_text(c.get_text(" ", strip=True)) for c in row.select("th, td")]
         if not cells:
             continue
         joined = " ".join(cells)
-        if "21" in joined and "جنيه" not in joined:
-            # Columns: Type | Sell Price | Buy Price
+        if "21" in joined and "جنيه" not in joined and "ديسمبر" not in joined and "2026" not in joined:
             for cell in cells[1:]:
                 val = extract_price_in_range(cell)
                 if val is not None:
                     return val
+
+    # 2) Fallback: search normalized full text specifically around "عيار 21"
+    text = normalize_text(soup.get_text(" ", strip=True))
+    patterns = [
+        r"عيار\s*21\s*\(\s*جرام\s*\)\s*(\d{4,5}(?:\.\d+)?)",
+        r"عيار\s*21\s*[^\d]{0,20}(\d{4,5}(?:\.\d+)?)",
+    ]
+    for pat in patterns:
+        for match in re.finditer(pat, text):
+            val = float(match.group(1))
+            if 2000.0 <= val <= 15000.0:
+                return val
     return None
 
 
@@ -266,6 +281,16 @@ def compute_index(results: List[QuoteResult], output_path: Path = DEFAULT_OUTPUT
             mode = "local_pair_mean"
         else:
             logger.warning("Pair spread too wide: %.2f vs %.2f", a, b)
+    elif len(values) == 1:
+        live_val = values[0]
+        prev = load_previous_prices(output_path)
+        if prev is not None and abs(live_val - float(prev["21"])) / float(prev["21"]) > MAX_PAIR_DIFF_RATIO:
+            # Avoid staying stuck on a stale/wrong cached value when live source changed significantly
+            final_21 = round(live_val, 2)
+            mode = "single_source_live"
+        elif prev is None:
+            final_21 = round(live_val, 2)
+            mode = "single_source_live"
 
     if final_21 is None:
         prev = load_previous_prices(output_path)
