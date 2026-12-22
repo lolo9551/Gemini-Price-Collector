@@ -126,6 +126,8 @@ SHOT_PATH = Path("/tmp/gold_era_table.png")
 MAX_CACHE_AGE_HOURS = 48.0
 TG_CONCURRENCY_LIMIT = 2
 GLOBAL_BAND_TOL = 0.07
+PRICE_OUTLIER_TOL = 0.0082  # Exclude quotes deviating >0.82% from price median
+PRICE_EMERGENCY_TOL = 0.025  # Emergency fallback band if strict filter leaves < 2 quotes
 MAX_QUOTE_AGE_HOURS_DEFAULT = 24.0
 MAX_QUOTE_AGE_HOURS_BY_SOURCE: dict[str, float] = {
     "goldbullioneg": 12.0,
@@ -1060,8 +1062,15 @@ def _smart_ocr_photo(img_path: Path, expected_21k: float | None = None, channel_
 
         if channel_name == "younan_telegram":
             bands = [
+                ("mid_35_75", 0.35, 0.75),
                 ("mid_18_65", 0.18, 0.65),
                 ("top_0_45", 0.0, 0.45),
+            ]
+        elif channel_name == "mahmoud_tawfik_elsaigh_telegram":
+            bands = [
+                ("mid_25_85", 0.25, 0.85),
+                ("top_0_55", 0.0, 0.55),
+                ("full", 0.0, 1.0),
             ]
         elif channel_name == "omar_reda_telegram":
             bands = [
@@ -1505,7 +1514,7 @@ async def _fetch_telegram_channel_async(
                 "error": None,
             }
 
-        if cfg.name in ("omar_reda_telegram", "younan_telegram"):
+        if cfg.name in ("omar_reda_telegram", "younan_telegram", "mahmoud_tawfik_elsaigh_telegram"):
             preview_urls = await asyncio.to_thread(_fetch_tg_preview_photo_urls, cfg.entity, 5)
             for p_idx, p_url in enumerate(preview_urls[:3]):
                 try:
@@ -1534,7 +1543,10 @@ async def _fetch_telegram_channel_async(
                 except Exception:
                     continue
 
-        if photo_msgs and (text_msgs_count < 10 or cfg.name in ("omar_reda_telegram", "younan_telegram")):
+        if photo_msgs and (
+            text_msgs_count < 10
+            or cfg.name in ("omar_reda_telegram", "younan_telegram", "mahmoud_tawfik_elsaigh_telegram")
+        ):
             cfg.photo_shot_path.parent.mkdir(parents=True, exist_ok=True)
             ocr_deadline = time.monotonic() + 20.0
             for idx, msg in photo_msgs[:7]:
@@ -1612,60 +1624,283 @@ async def _fetch_telegram_channel_async(
         }
 
 
+
+def _parse_tg_preview_posts(html_txt: str) -> list[dict[str, Any]]:
+    """Parse public t.me/s/<entity> HTML into newest-first posts with text, photo URLs, and timestamp."""
+    if not html_txt:
+        return []
+    parts = re.split(r'(?=data-post=")', html_txt)[1:]
+    out: list[dict[str, Any]] = []
+    for part in parts:
+        post_m = re.match(r'data-post="([^"]+)"', part)
+        post_id = post_m.group(1) if post_m else ""
+        when_list = re.findall(r'<time[^>]*\bdatetime="([^"]+)"', part)
+        dt_iso: str | None = None
+        dt_sort = datetime.min.replace(tzinfo=timezone.utc)
+        if when_list:
+            parsed = _parse_iso_utc(when_list[-1])
+            if parsed is not None:
+                dt_iso = parsed.isoformat()
+                dt_sort = parsed
+        body_m = re.search(r'(?s)<div class="[^"]*\bjs-message_text\b[^"]*"[^>]*>(.*?)</div>', part)
+        txt = _strip_tags(body_m.group(1)) if body_m else ""
+        photo_urls = [
+            u.replace("&amp;", "&").strip()
+            for u in re.findall(
+                r"tgme_widget_message_photo_wrap[^>]*?background-image:\s*url\('([^']+)'\)",
+                part,
+            )
+            if u.strip()
+        ]
+        out.append({
+            "post_id": post_id,
+            "dt": dt_sort,
+            "dt_iso": dt_iso,
+            "text": txt,
+            "photo_urls": photo_urls,
+        })
+    out.sort(key=lambda item: (item["dt"], item["post_id"]), reverse=True)
+    return out
+
+
+def _extract_table_21k_from_image_bytes(
+    raw_bytes: bytes,
+    expected_21k: float | None = None,
+    single_side: bool = False,
+) -> float | None:
+    """Extract 21K from a table graphic using collector-style 24K/21K/18K agreement + OCR fallback."""
+    if not raw_bytes:
+        return None
+    tmp_path = Path(f"/tmp/tg_pub_{os.getpid()}_{abs(hash(raw_bytes)) % 10_000_000}.jpg")
+    try:
+        tmp_path.write_bytes(raw_bytes)
+        grid_val = _collector_grid_ocr(tmp_path, expected_21k=expected_21k)
+        if grid_val is not None:
+            return round(float(grid_val), 2)
+
+        img = Image.open(io.BytesIO(raw_bytes))
+        w, h = img.size
+        if w < 10 or h < 10:
+            return None
+
+        bands = [
+            ("mid_25_85", 0.25, 0.85),
+            ("mid_18_75", 0.18, 0.75),
+            ("top_0_55", 0.0, 0.55),
+            ("full", 0.0, 1.0),
+        ]
+        candidates: list[tuple[float, float]] = []
+        for _, y0_r, y1_r in bands:
+            y0 = max(0, int(h * y0_r))
+            y1 = max(y0 + 1, int(h * y1_r))
+            crop = img.crop((0, y0, w, y1))
+            for mode in ("clean", "inverted"):
+                proc = _prepare_ocr_variant(crop, mode)
+                for lang in ("eng", "eng+ara"):
+                    try:
+                        txt = pytesseract.image_to_string(proc, config=f"--psm 6 -l {lang}", timeout=6)
+                    except Exception:
+                        continue
+                    if not txt:
+                        continue
+                    norm = _normalize_digits(txt)
+                    k_map: dict[int, float] = {}
+                    for kar_s, num_s in re.findall(
+                        r"عيار\s*\(?\s*(24|21|18)\s*\)?[^\d]{0,16}(\d{4}(?:[.,٬]\d{3})?(?:\.\d{1,2})?)",
+                        norm,
+                    ):
+                        kv = _clean_num(num_s)
+                        if kv is not None and 3500.0 <= kv <= 12000.0:
+                            k_map[int(kar_s)] = kv
+                    if 21 in k_map:
+                        g21 = k_map[21]
+                        agrees_ok = True
+                        for ok_k, ok_v in k_map.items():
+                            if ok_k != 21 and not _karats_agree(g21, ok_v, ok_k):
+                                agrees_ok = False
+                                break
+                        if agrees_ok:
+                            mapped, _ = _match_karat_to_expected(g21, expected_21k, tol=GLOBAL_BAND_TOL)
+                            if mapped is not None:
+                                return mapped
+                            if 4200.0 <= g21 <= 6500.0:
+                                candidates.append((2.0, round(g21, 2)))
+
+                    val = _extract_21k_from_text(txt, expected_21k=expected_21k, allow_loose_fallback=True)
+                    if val is not None:
+                        candidates.append((1.0, round(float(val), 2)))
+
+        if candidates:
+            candidates.sort(key=lambda item: item[0], reverse=True)
+            return candidates[0][1]
+        return None
+    except Exception:
+        return None
+    finally:
+        _safe_unlink(tmp_path)
+
+
+def _fetch_telegram_public_preview(
+    cfg: TelegramSourceConfig,
+    expected_21k: float | None = None,
+) -> dict[str, Any] | None:
+    """Primary fast fetcher for public Telegram channels via https://t.me/s/<entity>."""
+    try:
+        html_txt, _ = _fetch_html_with_meta(cfg.preview_url, timeout=12, retries=0)
+    except Exception as exc:
+        logger.info("[%s:preview_err] %s", cfg.name, _fmt_exc(exc))
+        return None
+
+    posts_list = _parse_tg_preview_posts(html_txt)
+    if not posts_list:
+        return None
+
+    # 1. Text pass (newest first)
+    for idx, p in enumerate(posts_list[:40]):
+        txt = p.get("text") or ""
+        if not txt.strip():
+            continue
+        if cfg.name == "elmanahri_telegram":
+            val, origin = _extract_elmanahri_21k_from_text(txt, expected_21k=expected_21k)
+        else:
+            val, origin = _extract_tg_value_with_origin(
+                txt,
+                "public_preview_text",
+                expected_21k=expected_21k,
+                allow_loose_fallback=False,
+            )
+        if val is not None and origin is not None:
+            logger.info("[%s:preview_text] extracted 21K = %.2f (idx=%d)", cfg.name, val, idx)
+            return {
+                "source": cfg.name,
+                "url": cfg.url,
+                "tg_channel": cfg.entity,
+                "karat_21": val,
+                "tg_extract_origin": origin,
+                "tg_price_side": "single_pay" if cfg.name == "mahmoud_tawfik_elsaigh_telegram" else "higher_of_pair",
+                "price_updated_at": p.get("dt_iso"),
+                "ok": True,
+                "error": None,
+            }
+
+    # 2. Picture posts pass (prefer short captions / table cards first)
+    photo_posts = [p for p in posts_list if p.get("photo_urls")]
+    photo_posts.sort(key=lambda p: (0 if len(p.get("text") or "") < 60 else 1))
+    single_side = cfg.name == "mahmoud_tawfik_elsaigh_telegram"
+    for p_idx, p in enumerate(photo_posts[:6]):
+        for u in (p.get("photo_urls") or [])[:2]:
+            try:
+                req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=7) as resp:
+                    raw_img = resp.read(3_500_000)
+                val = _extract_table_21k_from_image_bytes(raw_img, expected_21k=expected_21k, single_side=single_side)
+                if val is not None:
+                    logger.info("[%s:preview_pic] extracted 21K = %.2f (idx=%d)", cfg.name, val, p_idx)
+                    return {
+                        "source": cfg.name,
+                        "url": cfg.url,
+                        "tg_channel": cfg.entity,
+                        "karat_21": val,
+                        "tg_extract_origin": "public_preview_picture",
+                        "tg_price_side": "single_pay" if single_side else "higher_of_pair",
+                        "price_updated_at": p.get("dt_iso"),
+                        "ok": True,
+                        "error": None,
+                    }
+            except Exception:
+                continue
+
+    return None
+
 async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> list[dict[str, Any]]:
     api_id_raw = (os.getenv("TG_API_ID") or "").strip()
     api_hash = (os.getenv("TG_API_HASH") or "").strip()
     raw_session = os.getenv("TG_SESSION") or ""
     session_str = "".join(raw_session.split())
 
+    public_results: dict[str, dict[str, Any]] = {}
+    fallback_cfgs: list[TelegramSourceConfig] = []
+
+    async def _try_public(cfg: TelegramSourceConfig) -> tuple[str, dict[str, Any] | None]:
+        if cfg.name == "elamana_telegram":
+            return cfg.name, None
+        try:
+            res = await asyncio.wait_for(
+                asyncio.to_thread(_fetch_telegram_public_preview, cfg, expected_21k),
+                timeout=22,
+            )
+            return cfg.name, res
+        except Exception:
+            return cfg.name, None
+
+    pub_gathered = await asyncio.gather(*(_try_public(cfg) for cfg in TELEGRAM_SOURCES))
+    for cfg in TELEGRAM_SOURCES:
+        found = dict(pub_gathered).get(cfg.name)
+        if found and found.get("ok"):
+            public_results[cfg.name] = found
+        else:
+            fallback_cfgs.append(cfg)
+
+    if not fallback_cfgs:
+        return [public_results[cfg.name] for cfg in TELEGRAM_SOURCES]
+
     if not api_id_raw or not api_hash or not session_str:
-        return [
-            {
-                "source": cfg.name,
-                "url": cfg.url,
-                "tg_channel": cfg.entity,
-                "karat_21": None,
-                "ok": False,
-                "error": "secrets_not_configured",
-            }
-            for cfg in TELEGRAM_SOURCES
-        ]
+        out_missing: list[dict[str, Any]] = []
+        for cfg in TELEGRAM_SOURCES:
+            if cfg.name in public_results:
+                out_missing.append(public_results[cfg.name])
+            else:
+                out_missing.append({
+                    "source": cfg.name,
+                    "url": cfg.url,
+                    "tg_channel": cfg.entity,
+                    "karat_21": None,
+                    "ok": False,
+                    "error": "secrets_not_configured",
+                })
+        return out_missing
 
     if TelegramClient is None or StringSession is None:
-        return [
-            {
-                "source": cfg.name,
-                "url": cfg.url,
-                "tg_channel": cfg.entity,
-                "karat_21": None,
-                "ok": False,
-                "error": "telethon_not_installed",
-            }
-            for cfg in TELEGRAM_SOURCES
-        ]
+        out_no_tele: list[dict[str, Any]] = []
+        for cfg in TELEGRAM_SOURCES:
+            if cfg.name in public_results:
+                out_no_tele.append(public_results[cfg.name])
+            else:
+                out_no_tele.append({
+                    "source": cfg.name,
+                    "url": cfg.url,
+                    "tg_channel": cfg.entity,
+                    "karat_21": None,
+                    "ok": False,
+                    "error": "telethon_not_installed",
+                })
+        return out_no_tele
 
     try:
         api_id = int(api_id_raw)
         logger.info(
-            "[telegram] session_len=%d channels=%d",
-            len(session_str),
-            len(TELEGRAM_SOURCES),
+            "[telegram] public_ok=%d telethon_fallback=%d",
+            len(public_results),
+            len(fallback_cfgs),
         )
         client = TelegramClient(StringSession(session_str), api_id, api_hash)
         await client.connect()
         try:
             if not await client.is_user_authorized():
-                return [
-                    {
-                        "source": cfg.name,
-                        "url": cfg.url,
-                        "tg_channel": cfg.entity,
-                        "karat_21": None,
-                        "ok": False,
-                        "error": "session_unauthorized",
-                    }
-                    for cfg in TELEGRAM_SOURCES
-                ]
+                out_unauth: list[dict[str, Any]] = []
+                for cfg in TELEGRAM_SOURCES:
+                    if cfg.name in public_results:
+                        out_unauth.append(public_results[cfg.name])
+                    else:
+                        out_unauth.append({
+                            "source": cfg.name,
+                            "url": cfg.url,
+                            "tg_channel": cfg.entity,
+                            "karat_21": None,
+                            "ok": False,
+                            "error": "session_unauthorized",
+                        })
+                return out_unauth
 
             sem = asyncio.Semaphore(TG_CONCURRENCY_LIMIT)
 
@@ -1678,11 +1913,7 @@ async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> li
                         )
                     except Exception as exc:
                         err_txt = _fmt_exc(exc)
-                        logger.warning(
-                            "[%s] isolated timeout/error: %s",
-                            cfg.name,
-                            err_txt,
-                        )
+                        logger.warning("[%s] isolated timeout/error: %s", cfg.name, err_txt)
                         return {
                             "source": cfg.name,
                             "url": cfg.url,
@@ -1693,25 +1924,23 @@ async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> li
                         }
 
             gathered = await asyncio.gather(
-                *(_fetch_one(cfg) for cfg in TELEGRAM_SOURCES),
+                *(_fetch_one(cfg) for cfg in fallback_cfgs),
                 return_exceptions=True,
             )
-            results: list[dict[str, Any]] = []
-            for cfg, item in zip(TELEGRAM_SOURCES, gathered):
+            fb_map: dict[str, dict[str, Any]] = {}
+            for cfg, item in zip(fallback_cfgs, gathered):
                 if isinstance(item, dict):
-                    results.append(item)
+                    fb_map[cfg.name] = item
                 else:
-                    results.append(
-                        {
-                            "source": cfg.name,
-                            "url": cfg.url,
-                            "tg_channel": cfg.entity,
-                            "karat_21": None,
-                            "ok": False,
-                            "error": str(item),
-                        }
-                    )
-            return results
+                    fb_map[cfg.name] = {
+                        "source": cfg.name,
+                        "url": cfg.url,
+                        "tg_channel": cfg.entity,
+                        "karat_21": None,
+                        "ok": False,
+                        "error": str(item),
+                    }
+            return [public_results.get(cfg.name) or fb_map[cfg.name] for cfg in TELEGRAM_SOURCES]
         finally:
             try:
                 await asyncio.wait_for(client.disconnect(), timeout=5)
@@ -1720,19 +1949,20 @@ async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> li
     except Exception as exc:
         err_txt = _fmt_exc(exc)
         logger.warning("[telegram] client error: %s", err_txt)
-        return [
-            {
-                "source": cfg.name,
-                "url": cfg.url,
-                "tg_channel": cfg.entity,
-                "karat_21": None,
-                "ok": False,
-                "error": err_txt,
-            }
-            for cfg in TELEGRAM_SOURCES
-        ]
-
-
+        out_err: list[dict[str, Any]] = []
+        for cfg in TELEGRAM_SOURCES:
+            if cfg.name in public_results:
+                out_err.append(public_results[cfg.name])
+            else:
+                out_err.append({
+                    "source": cfg.name,
+                    "url": cfg.url,
+                    "tg_channel": cfg.entity,
+                    "karat_21": None,
+                    "ok": False,
+                    "error": err_txt,
+                })
+        return out_err
 
 def _parse_iso_utc(raw: Any) -> datetime | None:
     if not isinstance(raw, str) or not raw.strip():
@@ -1932,7 +2162,7 @@ def _compute_freshness_metadata(
     else:
         status = "too_old"
 
-    weight = 0.0 if is_too_old else max(MIN_FRESHNESS_WEIGHT, 0.5 ** (age_h / FRESHNESS_HALF_LIFE_HOURS))
+    weight = 1.0  # Weight/exclusion now depends on price only, not timestamp age.
     return {
         "price_updated_at": dt.isoformat(),
         "price_age_hours": round(age_h, 2),
@@ -2139,9 +2369,28 @@ async def main(output_path: str | Path | None = None) -> None:
                 prev_by_source[pq["source"]] = pq
 
     raw_quotes = [*web_quotes, *normalized_tg_quotes]
+
+    # Price-only consensus median for outlier exclusion
+    all_ok_vals = [
+        float(q["karat_21"])
+        for q in raw_quotes
+        if bool(q.get("ok")) and isinstance(q.get("karat_21"), (int, float)) and float(q["karat_21"]) > 0
+    ]
+    if len(all_ok_vals) >= 3:
+        price_consensus = statistics.median(all_ok_vals)
+    elif expected_21k is not None and expected_21k > 0:
+        price_consensus = float(expected_21k)
+    elif all_ok_vals:
+        price_consensus = statistics.median(all_ok_vals)
+    else:
+        price_consensus = None
+
     quotes: list[dict[str, Any]] = []
-    weighted_items: list[tuple[float, float]] = []
+    valid_vals: list[float] = []
+    emergency_vals: list[float] = []
     excluded_stale_sources: list[str] = []
+    excluded_outlier_sources: list[str] = []
+    emergency_outlier_sources: list[str] = []
     freshness_table: list[dict[str, Any]] = []
 
     for q in raw_quotes:
@@ -2153,38 +2402,75 @@ async def main(output_path: str | Path | None = None) -> None:
             previous_quote=prev_by_source.get(src_name),
         )
         q_ok = bool(q.get("ok")) and isinstance(q.get("karat_21"), (int, float))
-        excluded_for_age = bool(q_ok and fresh_meta["is_too_old"])
-        if excluded_for_age:
-            excluded_stale_sources.append(src_name)
+        val_f = float(q["karat_21"]) if q_ok else None
+
+        excluded_for_age = False
+        excluded_for_price = False
+        excluded_for_emergency = False
+        price_dev_pct: float | None = None
+        if q_ok and val_f is not None and price_consensus is not None and price_consensus > 0:
+            price_dev_pct = round(((val_f - price_consensus) / price_consensus) * 100.0, 2)
+            rel_dev = abs(val_f - price_consensus) / price_consensus
+            if rel_dev > PRICE_OUTLIER_TOL:
+                excluded_for_price = True
+                excluded_outlier_sources.append(src_name)
+            if rel_dev > PRICE_EMERGENCY_TOL:
+                excluded_for_emergency = True
+                emergency_outlier_sources.append(src_name)
+
+        eff_weight = 1.0 if (q_ok and not excluded_for_price) else 0.0
         enriched = {
             **q,
             **fresh_meta,
             "excluded_due_to_age": excluded_for_age,
-            "effective_weight": fresh_meta["freshness_weight"] if (q_ok and not excluded_for_age) else 0.0,
+            "excluded_due_to_price": excluded_for_price,
+            "excluded_due_to_emergency_price": excluded_for_emergency,
+            "price_dev_pct": price_dev_pct,
+            "effective_weight": eff_weight,
         }
+        if excluded_for_price and not enriched.get("error"):
+            enriched["error"] = f"price_outlier:{price_dev_pct:+.2f}%"
         quotes.append(enriched)
         freshness_table.append({
             "source": src_name,
             "ok": q_ok,
             "excluded_due_to_age": excluded_for_age,
+            "excluded_due_to_price": excluded_for_price,
+            "excluded_due_to_emergency_price": excluded_for_emergency,
+            "price_dev_pct": price_dev_pct,
             "karat_21": q.get("karat_21"),
             "price_updated_at": fresh_meta["price_updated_at"],
             "price_age_hours": fresh_meta["price_age_hours"],
             "max_age_hours": fresh_meta["max_age_hours"],
             "freshness_status": fresh_meta["freshness_status"],
-            "freshness_weight": fresh_meta["freshness_weight"],
+            "freshness_weight": 1.0 if q_ok else 0.0,
             "timestamp_source": fresh_meta["timestamp_source"],
         })
-        if q_ok and not excluded_for_age:
-            weighted_items.append((float(q["karat_21"]), float(fresh_meta["freshness_weight"])))
+        if q_ok and not excluded_for_price and val_f is not None:
+            valid_vals.append(val_f)
+        if q_ok and not excluded_for_emergency and val_f is not None:
+            emergency_vals.append(val_f)
 
-    valid_vals = [v for v, _ in weighted_items]
+    used_emergency_band = False
+    if len(valid_vals) < 2 and len(emergency_vals) >= 2:
+        valid_vals = emergency_vals
+        used_emergency_band = True
+        for item in quotes:
+            if item.get("ok") and not item.get("excluded_due_to_emergency_price"):
+                item["excluded_due_to_price"] = False
+                item["effective_weight"] = 1.0
+
     sources_ok = len(valid_vals)
 
-    if weighted_items:
-        k21 = _compute_weighted_trimmed_mean(weighted_items)
+    sources_ok = len(valid_vals)
+
+    if valid_vals:
+        k21 = _compute_trimmed_mean(valid_vals)
         prices = _derive_karats(k21)
-        source_mode = "freshness_weighted_trimmed_mean" if sources_ok >= 2 else "single_source"
+        source_mode = (
+            "price_emergency_trimmed_mean" if (sources_ok >= 2 and used_emergency_band)
+            else ("price_filtered_trimmed_mean" if sources_ok >= 2 else "single_source")
+        )
     elif cache_val is not None:
         k21 = round(cache_val, 2)
         prices = (
@@ -2216,6 +2502,11 @@ async def main(output_path: str | Path | None = None) -> None:
         "global_ref_meta": global_ref,
         "spread_pct": spread_pct,
         "excluded_stale_sources": excluded_stale_sources,
+        "excluded_outlier_sources": excluded_outlier_sources,
+        "price_outlier_tol_pct": round(PRICE_OUTLIER_TOL * 100.0, 2),
+        "price_emergency_tol_pct": round(PRICE_EMERGENCY_TOL * 100.0, 2),
+        "used_emergency_price_band": used_emergency_band,
+        "excluded_emergency_outlier_sources": emergency_outlier_sources,
         "freshness_policy": {
             "default_max_age_hours": MAX_QUOTE_AGE_HOURS_DEFAULT,
             "half_life_hours": FRESHNESS_HALF_LIFE_HOURS,
