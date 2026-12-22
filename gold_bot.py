@@ -463,6 +463,82 @@ def _extract_21k_from_text(
     return None
 
 
+def _extract_elmanahri_21k_from_text(
+    text: str,
+    expected_21k: float | None = None,
+    anchor_vals: list[float] | None = None,
+) -> tuple[float | None, str | None]:
+    """Exclusive parser for elmanahri_telegram: handles full 4-digit prices and 3-digit suffixes (e.g. 710/730)."""
+    if not text or _is_ad_only_message(text):
+        return None, None
+    cleaned = _strip_contact_noise(_normalize_digits(text))
+
+    # 1. Standard full 4-digit / decimal 21K extraction first
+    direct = _extract_21k_from_text(cleaned, expected_21k=expected_21k, allow_loose_fallback=False)
+    if direct is not None:
+        return round(direct, 2), "direct_21k_text"
+
+    # 2. Pair / slash patterns like 710/730 or 5740/5770 (prefer higher side)
+    pair_matches = list(re.finditer(r"\b(\d{3,4}(?:\.\d{1,2})?)\s*[/\-–|]\s*(\d{3,4}(?:\.\d{1,2})?)\b", cleaned))
+    raw_candidates: list[float] = []
+    for m in pair_matches:
+        a = _clean_num(m.group(1))
+        b = _clean_num(m.group(2))
+        vals = [x for x in (a, b) if x is not None]
+        if vals:
+            raw_candidates.append(max(vals))
+
+    if not raw_candidates:
+        for m in re.finditer(r"\b(\d{3}(?:\.\d{1,2})?)\b", cleaned):
+            v = _clean_num(m.group(1))
+            if v is not None:
+                raw_candidates.append(v)
+
+    if not raw_candidates:
+        return None, None
+
+    ref_pool: list[float] = []
+    if expected_21k is not None and expected_21k > 0:
+        ref_pool.append(float(expected_21k))
+    if anchor_vals:
+        ref_pool.extend(float(v) for v in anchor_vals if isinstance(v, (int, float)) and v > 0)
+    if not ref_pool:
+        return None, None
+
+    ref = statistics.median(ref_pool)
+    best_val: float | None = None
+    best_diff = float("inf")
+    best_origin = "suffix_3digit_21k"
+
+    for raw in raw_candidates:
+        if raw >= 1000.0:
+            mapped, _ = _match_karat_to_expected(raw, ref, tol=GLOBAL_BAND_TOL)
+            if mapped is not None:
+                diff = abs(mapped - ref)
+                if diff < best_diff:
+                    best_diff = diff
+                    best_val = mapped
+                    best_origin = "direct_21k_text"
+            continue
+
+        # Reconstruct 3-digit suffix (e.g. 730 -> 5730 or 6730) using thousands prefix from ref
+        base_thousands = int(ref // 1000) * 1000
+        for prefix in (base_thousands - 1000, base_thousands, base_thousands + 1000):
+            if prefix < 0:
+                continue
+            cand = round(prefix + raw, 2)
+            if abs(cand - ref) / ref <= GLOBAL_BAND_TOL:
+                diff = abs(cand - ref)
+                if diff < best_diff:
+                    best_diff = diff
+                    best_val = cand
+                    best_origin = "suffix_3digit_21k"
+
+    if best_val is not None:
+        return best_val, best_origin
+    return None, None
+
+
 def _extract_tg_value_with_origin(
     text: str,
     base_origin: str,
@@ -1365,12 +1441,15 @@ async def _fetch_telegram_channel_async(
             )
             if txt.strip():
                 text_msgs_count += 1
-            val, origin = _extract_tg_value_with_origin(
-                txt,
-                "direct_21k_text",
-                expected_21k=expected_21k,
-                allow_loose_fallback=False,
-            )
+            if cfg.name == "elmanahri_telegram":
+                val, origin = _extract_elmanahri_21k_from_text(txt, expected_21k=expected_21k)
+            else:
+                val, origin = _extract_tg_value_with_origin(
+                    txt,
+                    "direct_21k_text",
+                    expected_21k=expected_21k,
+                    allow_loose_fallback=False,
+                )
             if val is not None and origin is not None:
                 sig_score = _message_score(txt, val)
                 msg_id = int(getattr(msg, "id", 0) or 0)
@@ -2013,6 +2092,14 @@ async def main(output_path: str | Path | None = None) -> None:
     for q_tg in tg_quotes:
         if q_tg.get("ok") and isinstance(q_tg.get("karat_21"), (int, float)):
             raw_tg_val = float(q_tg["karat_21"])
+            if q_tg.get("source") == "elmanahri_telegram" and raw_tg_val < 1000.0 and anchors:
+                rebuilt, _ = _extract_elmanahri_21k_from_text(
+                    str(raw_tg_val),
+                    expected_21k=expected_21k,
+                    anchor_vals=anchors,
+                )
+                if rebuilt is not None:
+                    raw_tg_val = rebuilt
             norm_val, norm_tag, reject_reason = _normalize_tg_to_21k_with_anchor(
                 raw_tg_val,
                 anchors,
