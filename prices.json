@@ -1,21 +1,21 @@
 {
-  "updated_at": "2026-12-21T23:50:14.832594+00:00",
+  "updated_at": "2026-12-22T00:09:31.534544+00:00",
   "indicative_only": true,
   "source_mode": "freshness_weighted_trimmed_mean",
   "anchor_source": "web_median_global_guarded",
-  "sources_ok": 14,
-  "sources_total": 14,
-  "global_ref_21": 5511.95,
+  "sources_ok": 16,
+  "sources_total": 17,
+  "global_ref_21": 5500.58,
   "global_ref_meta": {
     "ok": true,
-    "expected_21k": 5511.95,
-    "spot_usd_oz": 3622.29,
-    "usd_egp": 54.0907,
+    "expected_21k": 5500.58,
+    "spot_usd_oz": 3625.47,
+    "usd_egp": 53.9319,
     "spot_src": "xaus_spot",
     "fx_src": "er_api",
     "errors": []
   },
-  "spread_pct": 3.84,
+  "spread_pct": 4.1,
   "excluded_stale_sources": [],
   "freshness_policy": {
     "default_max_age_hours": 24.0,
@@ -23,13 +23,13 @@
     "min_freshness_weight": 0.25
   },
   "prices": {
-    "24": 6541.05,
-    "22": 5995.96,
-    "21": 5723.42,
-    "18": 4905.79,
-    "14": 3815.61,
-    "gold_pound_8g_21": 45787.36,
-    "ounce_24_gram_equiv": 203449.4
+    "24": 6544.05,
+    "22": 5998.71,
+    "21": 5726.04,
+    "18": 4908.03,
+    "14": 3817.36,
+    "gold_pound_8g_21": 45808.32,
+    "ounce_24_gram_equiv": 203542.71
   },
   "freshness_table": [
     {
@@ -38,10 +38,10 @@
       "excluded_due_to_age": false,
       "karat_21": 5715.0,
       "price_updated_at": "2026-12-21T23:23:41+00:00",
-      "price_age_hours": 0.44,
+      "price_age_hours": 0.76,
       "max_age_hours": 12.0,
       "freshness_status": "carried",
-      "freshness_weight": 0.9501,
+      "freshness_weight": 0.9155,
       "timestamp_source": "previous_cache_fallback"
     },
     {
@@ -50,10 +50,10 @@
       "excluded_due_to_age": false,
       "karat_21": 5720.0,
       "price_updated_at": "2026-12-21T21:20:42+00:00",
-      "price_age_hours": 2.49,
+      "price_age_hours": 2.81,
       "max_age_hours": 12.0,
       "freshness_status": "recent",
-      "freshness_weight": 0.7498,
+      "freshness_weight": 0.7225,
       "timestamp_source": "source_timestamp"
     },
     {
@@ -62,22 +62,22 @@
       "excluded_due_to_age": false,
       "karat_21": 5735.0,
       "price_updated_at": "2026-12-21T19:55:00+00:00",
-      "price_age_hours": 3.92,
+      "price_age_hours": 4.24,
       "max_age_hours": 12.0,
       "freshness_status": "recent",
-      "freshness_weight": 0.6358,
+      "freshness_weight": 0.6126,
       "timestamp_source": "source_timestamp"
     },
     {
       "source": "golden_circle",
       "ok": true,
       "excluded_due_to_age": false,
-      "karat_21": 5730.53,
+      "karat_21": 5734.42,
       "price_updated_at": "2026-12-21T23:23:41+00:00",
-      "price_age_hours": 0.44,
+      "price_age_hours": 0.76,
       "max_age_hours": 12.0,
       "freshness_status": "carried",
-      "freshness_weight": 0.9501,
+      "freshness_weight": 0.9155,
       "timestamp_source": "previous_cache_fallback"
     },
     {
@@ -86,11 +86,35 @@
       "excluded_due_to_age": false,
       "karat_21": 5714.0,
       "price_updated_at": "2026-12-21T23:23:41+00:00",
-      "price_age_hours": 0.44,
+      "price_age_hours": 0.76,
       "max_age_hours": 12.0,
       "freshness_status": "carried",
-      "freshness_weight": 0.9501,
+      "freshness_weight": 0.9155,
       "timestamp_source": "previous_cache_fallback"
+    },
+    {
+      "source": "nagmadin",
+      "ok": false,
+      "excluded_due_to_age": false,
+      "karat_21": null,
+      "price_updated_at": "2026-12-22T00:09:31.534414+00:00",
+      "price_age_hours": 0.0,
+      "max_age_hours": 12.0,
+      "freshness_status": "fetched_now_unverified",
+      "freshness_weight": 0.85,
+      "timestamp_source": "fetch_time_fallback"
+    },
+    {
+      "source": "elgallagold",
+      "ok": true,
+      "excluded_due_to_age": false,
+      "karat_21": 5740.0,
+      "price_updated_at": "2026-12-22T00:09:31.534414+00:00",
+      "price_age_hours": 0.0,
+      "max_age_hours": 12.0,
+      "freshness_status": "fetched_now_unverified",
+      "freshness_weight": 0.85,
+      "timestamp_source": "fetch_time_fallback"
     },
     {
       "source": "elamana_telegram",
@@ -98,10 +122,10 @@
       "excluded_due_to_age": false,
       "karat_21": 5709.38,
       "price_updated_at": "2026-12-21T13:49:21+00:00",
-      "price_age_hours": 10.01,
+      "price_age_hours": 10.34,
       "max_age_hours": 24.0,
       "freshness_status": "aging",
-      "freshness_weight": 0.3144,
+      "freshness_weight": 0.303,
       "timestamp_source": "source_timestamp"
     },
     {
@@ -110,10 +134,10 @@
       "excluded_due_to_age": false,
       "karat_21": 5724.83,
       "price_updated_at": "2026-12-21T23:05:21.700642+00:00",
-      "price_age_hours": 0.75,
+      "price_age_hours": 1.07,
       "max_age_hours": 24.0,
       "freshness_status": "carried",
-      "freshness_weight": 0.9172,
+      "freshness_weight": 0.8838,
       "timestamp_source": "previous_cache_fallback"
     },
     {
@@ -122,10 +146,10 @@
       "excluded_due_to_age": false,
       "karat_21": 5720.0,
       "price_updated_at": "2026-12-21T23:05:21.700642+00:00",
-      "price_age_hours": 0.75,
+      "price_age_hours": 1.07,
       "max_age_hours": 24.0,
       "freshness_status": "carried",
-      "freshness_weight": 0.9172,
+      "freshness_weight": 0.8838,
       "timestamp_source": "previous_cache_fallback"
     },
     {
@@ -134,10 +158,10 @@
       "excluded_due_to_age": false,
       "karat_21": 5720.0,
       "price_updated_at": "2026-12-21T18:36:09+00:00",
-      "price_age_hours": 5.23,
+      "price_age_hours": 5.56,
       "max_age_hours": 24.0,
       "freshness_status": "recent",
-      "freshness_weight": 0.5462,
+      "freshness_weight": 0.5263,
       "timestamp_source": "source_timestamp"
     },
     {
@@ -146,10 +170,10 @@
       "excluded_due_to_age": false,
       "karat_21": 5750.0,
       "price_updated_at": "2026-12-21T12:21:13+00:00",
-      "price_age_hours": 11.48,
+      "price_age_hours": 11.81,
       "max_age_hours": 24.0,
       "freshness_status": "aging",
-      "freshness_weight": 0.2654,
+      "freshness_weight": 0.2557,
       "timestamp_source": "source_timestamp"
     },
     {
@@ -158,10 +182,10 @@
       "excluded_due_to_age": false,
       "karat_21": 5730.0,
       "price_updated_at": "2026-12-21T17:46:00+00:00",
-      "price_age_hours": 6.07,
+      "price_age_hours": 6.39,
       "max_age_hours": 24.0,
       "freshness_status": "aging",
-      "freshness_weight": 0.4959,
+      "freshness_weight": 0.4779,
       "timestamp_source": "source_timestamp"
     },
     {
@@ -170,10 +194,10 @@
       "excluded_due_to_age": false,
       "karat_21": 5730.0,
       "price_updated_at": "2026-12-21T18:52:58+00:00",
-      "price_age_hours": 4.95,
+      "price_age_hours": 5.28,
       "max_age_hours": 24.0,
       "freshness_status": "recent",
-      "freshness_weight": 0.5642,
+      "freshness_weight": 0.5436,
       "timestamp_source": "source_timestamp"
     },
     {
@@ -182,10 +206,10 @@
       "excluded_due_to_age": false,
       "karat_21": 5735.0,
       "price_updated_at": "2026-12-21T14:29:20+00:00",
-      "price_age_hours": 9.35,
+      "price_age_hours": 9.67,
       "max_age_hours": 24.0,
       "freshness_status": "aging",
-      "freshness_weight": 0.3396,
+      "freshness_weight": 0.3272,
       "timestamp_source": "source_timestamp"
     },
     {
@@ -194,10 +218,22 @@
       "excluded_due_to_age": false,
       "karat_21": 5720.0,
       "price_updated_at": "2026-12-21T18:22:27+00:00",
-      "price_age_hours": 5.46,
+      "price_age_hours": 5.78,
       "max_age_hours": 24.0,
       "freshness_status": "recent",
-      "freshness_weight": 0.532,
+      "freshness_weight": 0.5126,
+      "timestamp_source": "source_timestamp"
+    },
+    {
+      "source": "elmanahri_telegram",
+      "ok": true,
+      "excluded_due_to_age": false,
+      "karat_21": 5770.0,
+      "price_updated_at": "2026-12-21T08:48:48+00:00",
+      "price_age_hours": 15.35,
+      "max_age_hours": 24.0,
+      "freshness_status": "aging",
+      "freshness_weight": 0.25,
       "timestamp_source": "source_timestamp"
     }
   ],
@@ -209,15 +245,15 @@
       "price_updated_at": "2026-12-21T23:23:41+00:00",
       "ok": true,
       "error": null,
-      "price_age_hours": 0.44,
+      "price_age_hours": 0.76,
       "freshness_status": "carried",
       "is_too_old": false,
       "max_age_hours": 12.0,
-      "freshness_weight": 0.9501,
+      "freshness_weight": 0.9155,
       "timestamp_source": "previous_cache_fallback",
       "prev_karat_21": 5715.0,
       "excluded_due_to_age": false,
-      "effective_weight": 0.9501
+      "effective_weight": 0.9155
     },
     {
       "source": "msagold",
@@ -226,14 +262,14 @@
       "price_updated_at": "2026-12-21T21:20:42+00:00",
       "ok": true,
       "error": null,
-      "price_age_hours": 2.49,
+      "price_age_hours": 2.81,
       "freshness_status": "recent",
       "is_too_old": false,
       "max_age_hours": 12.0,
-      "freshness_weight": 0.7498,
+      "freshness_weight": 0.7225,
       "timestamp_source": "source_timestamp",
       "excluded_due_to_age": false,
-      "effective_weight": 0.7498
+      "effective_weight": 0.7225
     },
     {
       "source": "gold_era",
@@ -242,31 +278,31 @@
       "price_updated_at": "2026-12-21T19:55:00+00:00",
       "ok": true,
       "error": null,
-      "price_age_hours": 3.92,
+      "price_age_hours": 4.24,
       "freshness_status": "recent",
       "is_too_old": false,
       "max_age_hours": 12.0,
-      "freshness_weight": 0.6358,
+      "freshness_weight": 0.6126,
       "timestamp_source": "source_timestamp",
       "excluded_due_to_age": false,
-      "effective_weight": 0.6358
+      "effective_weight": 0.6126
     },
     {
       "source": "golden_circle",
       "url": "https://golden-circle.net/ar/prices",
-      "karat_21": 5730.53,
+      "karat_21": 5734.42,
       "price_updated_at": "2026-12-21T23:23:41+00:00",
       "ok": true,
       "error": null,
-      "price_age_hours": 0.44,
+      "price_age_hours": 0.76,
       "freshness_status": "carried",
       "is_too_old": false,
       "max_age_hours": 12.0,
-      "freshness_weight": 0.9501,
+      "freshness_weight": 0.9155,
       "timestamp_source": "previous_cache_fallback",
-      "prev_karat_21": 5737.47,
+      "prev_karat_21": 5730.53,
       "excluded_due_to_age": false,
-      "effective_weight": 0.9501
+      "effective_weight": 0.9155
     },
     {
       "source": "edahab",
@@ -275,15 +311,47 @@
       "price_updated_at": "2026-12-21T23:23:41+00:00",
       "ok": true,
       "error": null,
-      "price_age_hours": 0.44,
+      "price_age_hours": 0.76,
       "freshness_status": "carried",
       "is_too_old": false,
       "max_age_hours": 12.0,
-      "freshness_weight": 0.9501,
+      "freshness_weight": 0.9155,
       "timestamp_source": "previous_cache_fallback",
       "prev_karat_21": 5714.0,
       "excluded_due_to_age": false,
-      "effective_weight": 0.9501
+      "effective_weight": 0.9155
+    },
+    {
+      "source": "nagmadin",
+      "url": "https://nagmadin.com/home",
+      "karat_21": null,
+      "ok": false,
+      "error": "21k_not_found",
+      "price_updated_at": "2026-12-22T00:09:31.534414+00:00",
+      "price_age_hours": 0.0,
+      "freshness_status": "fetched_now_unverified",
+      "is_too_old": false,
+      "max_age_hours": 12.0,
+      "freshness_weight": 0.85,
+      "timestamp_source": "fetch_time_fallback",
+      "excluded_due_to_age": false,
+      "effective_weight": 0.0
+    },
+    {
+      "source": "elgallagold",
+      "url": "https://elgallagold.com/",
+      "karat_21": 5740.0,
+      "price_updated_at": "2026-12-22T00:09:31.534414+00:00",
+      "ok": true,
+      "error": null,
+      "price_age_hours": 0.0,
+      "freshness_status": "fetched_now_unverified",
+      "is_too_old": false,
+      "max_age_hours": 12.0,
+      "freshness_weight": 0.85,
+      "timestamp_source": "fetch_time_fallback",
+      "excluded_due_to_age": false,
+      "effective_weight": 0.85
     },
     {
       "source": "elamana_telegram",
@@ -299,14 +367,14 @@
       "raw_karat_21": 5709.38,
       "tg_norm_mode": "direct_21k",
       "tg_anchor_source": "web_median_global_guarded",
-      "price_age_hours": 10.01,
+      "price_age_hours": 10.34,
       "freshness_status": "aging",
       "is_too_old": false,
       "max_age_hours": 24.0,
-      "freshness_weight": 0.3144,
+      "freshness_weight": 0.303,
       "timestamp_source": "source_timestamp",
       "excluded_due_to_age": false,
-      "effective_weight": 0.3144
+      "effective_weight": 0.303
     },
     {
       "source": "omar_reda_telegram",
@@ -321,15 +389,15 @@
       "tg_norm_mode": "direct_21k",
       "tg_anchor_source": "web_median_global_guarded",
       "price_updated_at": "2026-12-21T23:05:21.700642+00:00",
-      "price_age_hours": 0.75,
+      "price_age_hours": 1.07,
       "freshness_status": "carried",
       "is_too_old": false,
       "max_age_hours": 24.0,
-      "freshness_weight": 0.9172,
+      "freshness_weight": 0.8838,
       "timestamp_source": "previous_cache_fallback",
       "prev_karat_21": 5724.83,
       "excluded_due_to_age": false,
-      "effective_weight": 0.9172
+      "effective_weight": 0.8838
     },
     {
       "source": "younan_telegram",
@@ -344,15 +412,15 @@
       "tg_norm_mode": "direct_21k",
       "tg_anchor_source": "web_median_global_guarded",
       "price_updated_at": "2026-12-21T23:05:21.700642+00:00",
-      "price_age_hours": 0.75,
+      "price_age_hours": 1.07,
       "freshness_status": "carried",
       "is_too_old": false,
       "max_age_hours": 24.0,
-      "freshness_weight": 0.9172,
+      "freshness_weight": 0.8838,
       "timestamp_source": "previous_cache_fallback",
       "prev_karat_21": 5720.0,
       "excluded_due_to_age": false,
-      "effective_weight": 0.9172
+      "effective_weight": 0.8838
     },
     {
       "source": "mahmoud_heaba_telegram",
@@ -368,14 +436,14 @@
       "raw_karat_21": 5720.0,
       "tg_norm_mode": "direct_21k",
       "tg_anchor_source": "web_median_global_guarded",
-      "price_age_hours": 5.23,
+      "price_age_hours": 5.56,
       "freshness_status": "recent",
       "is_too_old": false,
       "max_age_hours": 24.0,
-      "freshness_weight": 0.5462,
+      "freshness_weight": 0.5263,
       "timestamp_source": "source_timestamp",
       "excluded_due_to_age": false,
-      "effective_weight": 0.5462
+      "effective_weight": 0.5263
     },
     {
       "source": "elsaadany_telegram",
@@ -391,14 +459,14 @@
       "raw_karat_21": 5750.0,
       "tg_norm_mode": "direct_21k",
       "tg_anchor_source": "web_median_global_guarded",
-      "price_age_hours": 11.48,
+      "price_age_hours": 11.81,
       "freshness_status": "aging",
       "is_too_old": false,
       "max_age_hours": 24.0,
-      "freshness_weight": 0.2654,
+      "freshness_weight": 0.2557,
       "timestamp_source": "source_timestamp",
       "excluded_due_to_age": false,
-      "effective_weight": 0.2654
+      "effective_weight": 0.2557
     },
     {
       "source": "selema_gold_telegram",
@@ -414,14 +482,14 @@
       "raw_karat_21": 5730.0,
       "tg_norm_mode": "direct_21k",
       "tg_anchor_source": "web_median_global_guarded",
-      "price_age_hours": 6.07,
+      "price_age_hours": 6.39,
       "freshness_status": "aging",
       "is_too_old": false,
       "max_age_hours": 24.0,
-      "freshness_weight": 0.4959,
+      "freshness_weight": 0.4779,
       "timestamp_source": "source_timestamp",
       "excluded_due_to_age": false,
-      "effective_weight": 0.4959
+      "effective_weight": 0.4779
     },
     {
       "source": "mahmoud_tawfik_elsaigh_telegram",
@@ -437,14 +505,14 @@
       "raw_karat_21": 5730.0,
       "tg_norm_mode": "direct_21k",
       "tg_anchor_source": "web_median_global_guarded",
-      "price_age_hours": 4.95,
+      "price_age_hours": 5.28,
       "freshness_status": "recent",
       "is_too_old": false,
       "max_age_hours": 24.0,
-      "freshness_weight": 0.5642,
+      "freshness_weight": 0.5436,
       "timestamp_source": "source_timestamp",
       "excluded_due_to_age": false,
-      "effective_weight": 0.5642
+      "effective_weight": 0.5436
     },
     {
       "source": "liali_jewellery_telegram",
@@ -460,14 +528,14 @@
       "raw_karat_21": 5735.0,
       "tg_norm_mode": "direct_21k",
       "tg_anchor_source": "web_median_global_guarded",
-      "price_age_hours": 9.35,
+      "price_age_hours": 9.67,
       "freshness_status": "aging",
       "is_too_old": false,
       "max_age_hours": 24.0,
-      "freshness_weight": 0.3396,
+      "freshness_weight": 0.3272,
       "timestamp_source": "source_timestamp",
       "excluded_due_to_age": false,
-      "effective_weight": 0.3396
+      "effective_weight": 0.3272
     },
     {
       "source": "simon_gold_telegram",
@@ -483,14 +551,37 @@
       "raw_karat_21": 5720.0,
       "tg_norm_mode": "direct_21k",
       "tg_anchor_source": "web_median_global_guarded",
-      "price_age_hours": 5.46,
+      "price_age_hours": 5.78,
       "freshness_status": "recent",
       "is_too_old": false,
       "max_age_hours": 24.0,
-      "freshness_weight": 0.532,
+      "freshness_weight": 0.5126,
       "timestamp_source": "source_timestamp",
       "excluded_due_to_age": false,
-      "effective_weight": 0.532
+      "effective_weight": 0.5126
+    },
+    {
+      "source": "elmanahri_telegram",
+      "url": "https://t.me/elmanahri",
+      "tg_channel": "elmanahri",
+      "tg_msg_id": 14387,
+      "karat_21": 5770.0,
+      "tg_extract_origin": "loose_21k_text",
+      "tg_price_side": "higher_of_pair",
+      "price_updated_at": "2026-12-21T08:48:48+00:00",
+      "ok": true,
+      "error": null,
+      "raw_karat_21": 5770.0,
+      "tg_norm_mode": "direct_21k",
+      "tg_anchor_source": "web_median_global_guarded",
+      "price_age_hours": 15.35,
+      "freshness_status": "aging",
+      "is_too_old": false,
+      "max_age_hours": 24.0,
+      "freshness_weight": 0.25,
+      "timestamp_source": "source_timestamp",
+      "excluded_due_to_age": false,
+      "effective_weight": 0.25
     }
   ]
 }
