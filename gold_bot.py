@@ -1368,7 +1368,7 @@ async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, 
     # Fast HTTP pass first (English & Arabic pages)
     for url in (GOLD_ERA_URL, "https://gold-era.eg/ar/gold-price/", "https://gold-era.eg/"):
         try:
-            html_txt, hdrs = await asyncio.to_thread(_fetch_html_with_meta, url, 12, 1)
+            html_txt, hdrs = await asyncio.to_thread(_fetch_html_with_meta, url, 8, 0)
             val = _extract_goldbullion_21k_from_html(html_txt, expected_21k=expected_21k)
             if val is None:
                 txt = _strip_tags(html_txt)
@@ -1396,9 +1396,21 @@ async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, 
                 viewport={"width": 1366, "height": 900},
             )
             page = await context.new_page()
-            page.set_default_timeout(18000)
+            page.set_default_timeout(12000)
 
-            await page.goto(GOLD_ERA_URL, wait_until="domcontentloaded", timeout=15000)
+            navigated = False
+            for nav_url in (GOLD_ERA_URL, "https://gold-era.eg/"):
+                for wait_mode in ("commit", "domcontentloaded"):
+                    try:
+                        await page.goto(nav_url, wait_until=wait_mode, timeout=12000)
+                        navigated = True
+                        break
+                    except Exception:
+                        continue
+                if navigated:
+                    break
+            if not navigated:
+                return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": "goto_timeout"}
             try:
                 await page.wait_for_selector("table, [class*='price'], [class*='gold'], main", timeout=5000)
             except Exception:
