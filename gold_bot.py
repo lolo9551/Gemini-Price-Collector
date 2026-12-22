@@ -37,6 +37,11 @@ GOLDEN_CIRCLE_URL = "https://golden-circle.net/ar/prices"
 EDAHAB_URL = "https://edahabapp.com/"
 NAGMADIN_URL = "https://nagmadin.com/home"
 ELGALLA_URL = "https://elgallagold.com/"
+EMPIRE_OF_GOLD_URL = "https://empireofgold.co/gold-price"
+ISAGHA_URL = "https://market.isagha.com/prices"
+DAHABZAMAN_URL = "https://dahabzaman.eg/en/gold-prices"
+BULLION_TRADING_CENTER_URL = "https://shop.bulliontradingcenter.com/home"
+DAHABMASR_URL = "https://dahabmasr.com/"
 TROY_OUNCE_GRAMS = 31.1034768
 
 
@@ -146,6 +151,11 @@ MAX_QUOTE_AGE_HOURS_BY_SOURCE: dict[str, float] = {
     "simon_gold_telegram": 24.0,
     "nagmadin": 12.0,
     "elgallagold": 12.0,
+    "empireofgold": 12.0,
+    "isagha": 12.0,
+    "dahabzaman": 12.0,
+    "bulliontradingcenter": 12.0,
+    "dahabmasr": 12.0,
     "elmanahri_telegram": 24.0,
 }
 FRESHNESS_HALF_LIFE_HOURS = 6.0
@@ -783,6 +793,104 @@ def fetch_elgallagold(expected_21k: float | None = None) -> dict[str, Any]:
         return {"source": "elgallagold", "url": ELGALLA_URL, "karat_21": None, "ok": False, "error": err_txt}
 
 
+def _make_web_fetcher(source_name: str, url: str, allow_loose: bool = True):
+    def _fetcher(expected_21k: float | None = None) -> dict[str, Any]:
+        try:
+            html, hdrs = _fetch_html_with_meta(url, timeout=15, retries=1)
+            val = _extract_goldbullion_21k_from_html(html, expected_21k=expected_21k)
+            if val is None:
+                text = _strip_tags(html)
+                val = _extract_21k_from_text(text, expected_21k=expected_21k, allow_loose_fallback=allow_loose)
+            if val is not None:
+                ts = _extract_page_updated_iso(html) or _extract_http_last_modified_iso(hdrs)
+                logger.info("[%s] extracted 21K = %.2f from %s", source_name, val, url)
+                return {"source": source_name, "url": url, "karat_21": val, "price_updated_at": ts, "ok": True, "error": None}
+            return {"source": source_name, "url": url, "karat_21": None, "ok": False, "error": "21k_not_found"}
+        except Exception as exc:
+            err_txt = _fmt_exc(exc)
+            logger.warning("[%s] fetch error: %s", source_name, err_txt)
+            return {"source": source_name, "url": url, "karat_21": None, "ok": False, "error": err_txt}
+    return _fetcher
+
+
+fetch_empireofgold = _make_web_fetcher("empireofgold", EMPIRE_OF_GOLD_URL, allow_loose=True)
+fetch_isagha = _make_web_fetcher("isagha", ISAGHA_URL, allow_loose=True)
+fetch_dahabzaman = _make_web_fetcher("dahabzaman", DAHABZAMAN_URL, allow_loose=True)
+fetch_bulliontradingcenter = _make_web_fetcher("bulliontradingcenter", BULLION_TRADING_CENTER_URL, allow_loose=True)
+fetch_dahabmasr = _make_web_fetcher("dahabmasr", DAHABMASR_URL, allow_loose=True)
+
+
+async def _fetch_banner_site_playwright_fallback(
+    source_name: str,
+    url: str,
+    expected_21k: float | None = None,
+) -> dict[str, Any]:
+    """Playwright fallback for sites displaying prices in a moving top banner / ticker / marquee."""
+    if async_playwright is None:
+        return {"source": source_name, "url": url, "karat_21": None, "ok": False, "error": "21k_not_found"}
+    browser = None
+    try:
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            context = await browser.new_context(
+                user_agent=(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/131.0.0.0 Safari/537.36"
+                ),
+                viewport={"width": 1366, "height": 900},
+            )
+            page = await context.new_page()
+            page.set_default_timeout(16000)
+            await page.goto(url, wait_until="domcontentloaded", timeout=24000)
+            await page.wait_for_timeout(2500)
+
+            banner_txt = await page.evaluate(
+                """() => {
+                    const sels = [
+                        'marquee',
+                        '[class*="marquee"]',
+                        '[class*="ticker"]',
+                        '[class*="banner"]',
+                        '[class*="slider"]',
+                        '[class*="carousel"]',
+                        'header',
+                        'nav',
+                    ];
+                    const parts = [];
+                    for (const sel of sels) {
+                        for (const el of Array.from(document.querySelectorAll(sel)).slice(0, 8)) {
+                            const t = (el.innerText || el.textContent || '').trim();
+                            if (t) parts.push(t);
+                        }
+                    }
+                    const bodyTxt = (document.body && document.body.innerText) ? document.body.innerText : '';
+                    return parts.join('\n') + '\n' + bodyTxt;
+                }"""
+            )
+            val = _extract_goldbullion_21k_from_html(
+                "".join(f"<tr><td>{ln}</td></tr>" for ln in (banner_txt or "").splitlines()),
+                expected_21k=expected_21k,
+            )
+            if val is None:
+                val = _extract_21k_from_text(banner_txt or "", expected_21k=expected_21k, allow_loose_fallback=True)
+            if val is not None:
+                page_ts = _extract_page_updated_iso(banner_txt or "")
+                logger.info("[%s:playwright_banner] extracted 21K = %.2f", source_name, val)
+                return {"source": source_name, "url": url, "karat_21": val, "price_updated_at": page_ts, "ok": True, "error": None}
+            return {"source": source_name, "url": url, "karat_21": None, "ok": False, "error": "21k_not_found"}
+    except Exception as exc:
+        err_txt = _fmt_exc(exc)
+        logger.warning("[%s:playwright_banner] error: %s", source_name, err_txt)
+        return {"source": source_name, "url": url, "karat_21": None, "ok": False, "error": f"pw_err:{err_txt}"}
+    finally:
+        if browser is not None:
+            try:
+                await browser.close()
+            except Exception:
+                pass
+
+
 def fetch_msagold(expected_21k: float | None = None) -> dict[str, Any]:
     try:
         html, hdrs = _fetch_html_with_meta(MSAGOLD_URL)
@@ -1377,6 +1485,19 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None) -> list
             err_txt = _fmt_exc(exc)
             return {"source": "elgallagold", "url": ELGALLA_URL, "karat_21": None, "ok": False, "error": f"isolated_err:{err_txt}"}
 
+    async def _safe_web_with_pw(source_name: str, url: str, fetcher) -> dict[str, Any]:
+        try:
+            res = await asyncio.wait_for(asyncio.to_thread(fetcher, expected_21k), timeout=25)
+            if res.get("ok"):
+                return res
+            return await asyncio.wait_for(
+                _fetch_banner_site_playwright_fallback(source_name, url, expected_21k),
+                timeout=30,
+            )
+        except Exception as exc:
+            err_txt = _fmt_exc(exc)
+            return {"source": source_name, "url": url, "karat_21": None, "ok": False, "error": f"isolated_err:{err_txt}"}
+
     gathered = await asyncio.gather(
         _safe_bullion(),
         _safe_msa(),
@@ -1385,6 +1506,11 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None) -> list
         _safe_edahab(),
         _safe_nagmadin(),
         _safe_elgallagold(),
+        _safe_web_with_pw("empireofgold", EMPIRE_OF_GOLD_URL, fetch_empireofgold),
+        _safe_web_with_pw("isagha", ISAGHA_URL, fetch_isagha),
+        _safe_web_with_pw("dahabzaman", DAHABZAMAN_URL, fetch_dahabzaman),
+        _safe_web_with_pw("bulliontradingcenter", BULLION_TRADING_CENTER_URL, fetch_bulliontradingcenter),
+        _safe_web_with_pw("dahabmasr", DAHABMASR_URL, fetch_dahabmasr),
         return_exceptions=True,
     )
     defaults = [
@@ -1395,6 +1521,11 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None) -> list
         ("edahab", EDAHAB_URL),
         ("nagmadin", NAGMADIN_URL),
         ("elgallagold", ELGALLA_URL),
+        ("empireofgold", EMPIRE_OF_GOLD_URL),
+        ("isagha", ISAGHA_URL),
+        ("dahabzaman", DAHABZAMAN_URL),
+        ("bulliontradingcenter", BULLION_TRADING_CENTER_URL),
+        ("dahabmasr", DAHABMASR_URL),
     ]
     out: list[dict[str, Any]] = []
     for (name, url), item in zip(defaults, gathered):
@@ -1745,15 +1876,42 @@ def _fetch_telegram_public_preview(
     expected_21k: float | None = None,
 ) -> dict[str, Any] | None:
     """Primary fast fetcher for public Telegram channels via https://t.me/s/<entity>."""
+    diag: dict[str, Any] = {
+        "preview_url": cfg.preview_url,
+        "html_len": 0,
+        "posts_count": 0,
+        "text_posts_count": 0,
+        "photo_posts_count": 0,
+        "reason": "init",
+        "sample_text": "",
+    }
     try:
         html_txt, _ = _fetch_html_with_meta(cfg.preview_url, timeout=12, retries=0)
     except Exception as exc:
-        logger.info("[%s:preview_err] %s", cfg.name, _fmt_exc(exc))
-        return None
+        err_txt = _fmt_exc(exc)
+        diag["reason"] = f"preview_err:{err_txt}"
+        logger.info("[%s:preview_diag] %s", cfg.name, diag)
+        return {"_preview_diag": diag}
+
+    diag["html_len"] = len(html_txt or "")
+    if not html_txt:
+        diag["reason"] = "empty_html"
+        logger.info("[%s:preview_diag] %s", cfg.name, diag)
+        return {"_preview_diag": diag}
 
     posts_list = _parse_tg_preview_posts(html_txt)
+    diag["posts_count"] = len(posts_list)
     if not posts_list:
-        return None
+        diag["reason"] = "no_posts_parsed"
+        logger.info("[%s:preview_diag] %s", cfg.name, diag)
+        return {"_preview_diag": diag}
+
+    text_posts = [p for p in posts_list if (p.get("text") or "").strip()]
+    photo_posts = [p for p in posts_list if p.get("photo_urls")]
+    diag["text_posts_count"] = len(text_posts)
+    diag["photo_posts_count"] = len(photo_posts)
+    if text_posts:
+        diag["sample_text"] = re.sub(r"\s+", " ", (text_posts[0].get("text") or "")).strip()[:140]
 
     # 1. Text pass (newest first)
     for idx, p in enumerate(posts_list[:40]):
@@ -1770,6 +1928,7 @@ def _fetch_telegram_public_preview(
                 allow_loose_fallback=False,
             )
         if val is not None and origin is not None:
+            diag["reason"] = f"text_hit:{origin}:idx={idx}"
             logger.info("[%s:preview_text] extracted 21K = %.2f (idx=%d)", cfg.name, val, idx)
             return {
                 "source": cfg.name,
@@ -1779,15 +1938,15 @@ def _fetch_telegram_public_preview(
                 "tg_extract_origin": origin,
                 "tg_price_side": "single_pay" if cfg.name == "mahmoud_tawfik_elsaigh_telegram" else "higher_of_pair",
                 "price_updated_at": p.get("dt_iso"),
+                "preview_diag": diag,
                 "ok": True,
                 "error": None,
             }
 
     # 2. Picture posts pass (prefer short captions / table cards first)
-    photo_posts = [p for p in posts_list if p.get("photo_urls")]
-    photo_posts.sort(key=lambda p: (0 if len(p.get("text") or "") < 60 else 1))
+    photo_posts_sorted = sorted(photo_posts, key=lambda p: (0 if len(p.get("text") or "") < 60 else 1))
     single_side = cfg.name == "mahmoud_tawfik_elsaigh_telegram"
-    for p_idx, p in enumerate(photo_posts[:6]):
+    for p_idx, p in enumerate(photo_posts_sorted[:6]):
         for u in (p.get("photo_urls") or [])[:2]:
             try:
                 req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
@@ -1795,6 +1954,7 @@ def _fetch_telegram_public_preview(
                     raw_img = resp.read(3_500_000)
                 val = _extract_table_21k_from_image_bytes(raw_img, expected_21k=expected_21k, single_side=single_side)
                 if val is not None:
+                    diag["reason"] = f"pic_hit:idx={p_idx}"
                     logger.info("[%s:preview_pic] extracted 21K = %.2f (idx=%d)", cfg.name, val, p_idx)
                     return {
                         "source": cfg.name,
@@ -1804,14 +1964,16 @@ def _fetch_telegram_public_preview(
                         "tg_extract_origin": "public_preview_picture",
                         "tg_price_side": "single_pay" if single_side else "higher_of_pair",
                         "price_updated_at": p.get("dt_iso"),
+                        "preview_diag": diag,
                         "ok": True,
                         "error": None,
                     }
             except Exception:
                 continue
 
-    return None
-
+    diag["reason"] = "no_text_posts" if not text_posts else "no_match_strict_and_pic"
+    logger.info("[%s:preview_diag] %s", cfg.name, diag)
+    return {"_preview_diag": diag}
 async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> list[dict[str, Any]]:
     api_id_raw = (os.getenv("TG_API_ID") or "").strip()
     api_hash = (os.getenv("TG_API_HASH") or "").strip()
@@ -1819,23 +1981,27 @@ async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> li
     session_str = "".join(raw_session.split())
 
     public_results: dict[str, dict[str, Any]] = {}
+    preview_diags: dict[str, dict[str, Any]] = {}
     fallback_cfgs: list[TelegramSourceConfig] = []
 
     async def _try_public(cfg: TelegramSourceConfig) -> tuple[str, dict[str, Any] | None]:
         if cfg.name == "elamana_telegram":
-            return cfg.name, None
+            return cfg.name, {"_preview_diag": {"reason": "skipped_private_group"}}
         try:
             res = await asyncio.wait_for(
                 asyncio.to_thread(_fetch_telegram_public_preview, cfg, expected_21k),
                 timeout=22,
             )
             return cfg.name, res
-        except Exception:
-            return cfg.name, None
+        except Exception as exc:
+            return cfg.name, {"_preview_diag": {"reason": f"preview_timeout_or_err:{_fmt_exc(exc)}"}}
 
     pub_gathered = await asyncio.gather(*(_try_public(cfg) for cfg in TELEGRAM_SOURCES))
+    pub_map = dict(pub_gathered)
     for cfg in TELEGRAM_SOURCES:
-        found = dict(pub_gathered).get(cfg.name)
+        found = pub_map.get(cfg.name)
+        if isinstance(found, dict) and isinstance(found.get("_preview_diag"), dict):
+            preview_diags[cfg.name] = found["_preview_diag"]
         if found and found.get("ok"):
             public_results[cfg.name] = found
         else:
@@ -1940,7 +2106,13 @@ async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> li
                         "ok": False,
                         "error": str(item),
                     }
-            return [public_results.get(cfg.name) or fb_map[cfg.name] for cfg in TELEGRAM_SOURCES]
+            out_merged: list[dict[str, Any]] = []
+            for cfg in TELEGRAM_SOURCES:
+                chosen = dict(public_results.get(cfg.name) or fb_map[cfg.name])
+                if cfg.name in preview_diags and "preview_diag" not in chosen:
+                    chosen["preview_diag"] = preview_diags[cfg.name]
+                out_merged.append(chosen)
+            return out_merged
         finally:
             try:
                 await asyncio.wait_for(client.disconnect(), timeout=5)
@@ -2274,6 +2446,11 @@ async def main(output_path: str | Path | None = None) -> None:
             {"source": "edahab", "url": EDAHAB_URL, "karat_21": None, "ok": False, "error": err},
             {"source": "nagmadin", "url": NAGMADIN_URL, "karat_21": None, "ok": False, "error": err},
             {"source": "elgallagold", "url": ELGALLA_URL, "karat_21": None, "ok": False, "error": err},
+            {"source": "empireofgold", "url": EMPIRE_OF_GOLD_URL, "karat_21": None, "ok": False, "error": err},
+            {"source": "isagha", "url": ISAGHA_URL, "karat_21": None, "ok": False, "error": err},
+            {"source": "dahabzaman", "url": DAHABZAMAN_URL, "karat_21": None, "ok": False, "error": err},
+            {"source": "bulliontradingcenter", "url": BULLION_TRADING_CENTER_URL, "karat_21": None, "ok": False, "error": err},
+            {"source": "dahabmasr", "url": DAHABMASR_URL, "karat_21": None, "ok": False, "error": err},
         ]
 
     if isinstance(tg_res, list):
@@ -2556,6 +2733,6 @@ def _parse_args() -> argparse.Namespace:
 if __name__ == "__main__":
     args = _parse_args()
     if args.check:
-        logger.info("gold_bot.py check OK (sources=%d telegram=%d)", 7 + len(TELEGRAM_SOURCES), len(TELEGRAM_SOURCES))
+        logger.info("gold_bot.py check OK (sources=%d telegram=%d)", 12 + len(TELEGRAM_SOURCES), len(TELEGRAM_SOURCES))
     else:
         run_bot(args.output)
