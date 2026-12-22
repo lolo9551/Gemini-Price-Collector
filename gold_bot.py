@@ -2001,9 +2001,10 @@ def _fetch_telegram_public_preview(
 
     # 1. Text pass (newest first)
     for idx, p in enumerate(posts_list[:40]):
-        txt = p.get("text") or ""
-        if not txt.strip():
+        raw_txt = p.get("text") or ""
+        if not raw_txt.strip():
             continue
+        txt = _normalize_digits(raw_txt)
         if cfg.name == "elmanahri_telegram":
             val, origin = _extract_elmanahri_21k_from_text(txt, expected_21k=expected_21k)
         else:
@@ -2013,6 +2014,19 @@ def _fetch_telegram_public_preview(
                 expected_21k=expected_21k,
                 allow_loose_fallback=False,
             )
+            # Handle compact slash/space pairs like "5605/5625" or "Gold 5580 5630"
+            if val is None and (
+                cfg.name in ("simon_gold_telegram", "selema_gold_telegram")
+                or re.search(r"\b\d{4}\s*[/\-]\s*\d{4}\b", txt)
+            ):
+                pair_nums = [
+                    m for n in _extract_pair_nums(txt)
+                    for m in [_match_karat_to_expected(n, expected_21k, tol=GLOBAL_BAND_TOL)[0]]
+                    if m is not None
+                ]
+                if pair_nums:
+                    val = max(pair_nums)
+                    origin = "public_preview_pair_text"
         if val is not None and origin is not None:
             diag["reason"] = f"text_hit:{origin}:idx={idx}"
             logger.info("[%s:preview_text] extracted 21K = %.2f (idx=%d)", cfg.name, val, idx)
@@ -2040,20 +2054,27 @@ def _fetch_telegram_public_preview(
                     raw_img = resp.read(3_500_000)
                 val = _extract_table_21k_from_image_bytes(raw_img, expected_21k=expected_21k, single_side=single_side)
                 if val is not None and cfg.name == "selema_gold_telegram":
-                    # Selema graphics often show sell/buy pair (e.g. 5590 / 5630); check if a higher pair value exists in OCR
-                    try:
-                        img_tmp = Image.open(io.BytesIO(raw_img)).convert("L")
-                        ocr_all = pytesseract.image_to_string(img_tmp, config="--psm 6 -l eng", timeout=5)
-                        pair_cands = _extract_pair_nums(ocr_all)
-                        mapped_pair = [
-                            m for n in pair_cands
-                            for m in [_match_karat_to_expected(n, expected_21k, tol=GLOBAL_BAND_TOL)[0]]
-                            if m is not None
-                        ]
-                        if mapped_pair and max(mapped_pair) > val:
-                            val = max(mapped_pair)
-                    except Exception:
-                        pass
+                    post_pair = [
+                        m for n in _extract_pair_nums(_normalize_digits(p.get("text") or ""))
+                        for m in [_match_karat_to_expected(n, expected_21k, tol=GLOBAL_BAND_TOL)[0]]
+                        if m is not None
+                    ]
+                    if post_pair and max(post_pair) > val:
+                        val = max(post_pair)
+                    else:
+                        try:
+                            img_tmp = Image.open(io.BytesIO(raw_img)).convert("L")
+                            ocr_all = pytesseract.image_to_string(img_tmp, config="--psm 6 -l eng", timeout=5)
+                            pair_cands = _extract_pair_nums(ocr_all)
+                            mapped_pair = [
+                                m for n in pair_cands
+                                for m in [_match_karat_to_expected(n, expected_21k, tol=GLOBAL_BAND_TOL)[0]]
+                                if m is not None
+                            ]
+                            if mapped_pair and max(mapped_pair) > val:
+                                val = max(mapped_pair)
+                        except Exception:
+                            pass
                 if val is not None:
                     diag["reason"] = f"pic_hit:idx={p_idx}"
                     logger.info("[%s:preview_pic] extracted 21K = %.2f (idx=%d)", cfg.name, val, p_idx)
@@ -2091,7 +2112,7 @@ async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> li
         try:
             res = await asyncio.wait_for(
                 asyncio.to_thread(_fetch_telegram_public_preview, cfg, expected_21k),
-                timeout=22,
+                timeout=14,
             )
             return cfg.name, res
         except Exception as exc:
@@ -2420,7 +2441,7 @@ def _compute_freshness_metadata(
             "freshness_status": "fetched_now_unverified",
             "is_too_old": False,
             "max_age_hours": max_age_h,
-            "freshness_weight": 0.85,
+            "freshness_weight": 1.0,
             "timestamp_source": "fetch_time_fallback",
         }
 
