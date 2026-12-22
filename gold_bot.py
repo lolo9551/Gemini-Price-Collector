@@ -1895,20 +1895,18 @@ def _extract_table_21k_from_image_bytes(
 
         bands = [
             ("mid_25_85", 0.25, 0.85),
-            ("mid_18_75", 0.18, 0.75),
             ("top_0_55", 0.0, 0.55),
-            ("full", 0.0, 1.0),
         ]
         candidates: list[tuple[float, float]] = []
         for _, y0_r, y1_r in bands:
             y0 = max(0, int(h * y0_r))
             y1 = max(y0 + 1, int(h * y1_r))
             crop = img.crop((0, y0, w, y1))
-            for mode in ("clean", "inverted"):
+            for mode in ("clean",):
                 proc = _prepare_ocr_variant(crop, mode)
-                for lang in ("eng", "eng+ara"):
+                for lang in ("eng",):
                     try:
-                        txt = pytesseract.image_to_string(proc, config=f"--psm 6 -l {lang}", timeout=6)
+                        txt = pytesseract.image_to_string(proc, config=f"--psm 6 -l {lang}", timeout=3)
                     except Exception:
                         continue
                     if not txt:
@@ -2043,15 +2041,15 @@ def _fetch_telegram_public_preview(
                 "error": None,
             }
 
-    # 2. Picture posts pass (prefer short captions / table cards first)
+    # 2. Picture posts pass (fast cap: max 2 photos, 1 URL each, no double OCR)
     photo_posts_sorted = sorted(photo_posts, key=lambda p: (0 if len(p.get("text") or "") < 60 else 1))
     single_side = cfg.name == "mahmoud_tawfik_elsaigh_telegram"
-    for p_idx, p in enumerate(photo_posts_sorted[:6]):
-        for u in (p.get("photo_urls") or [])[:2]:
+    for p_idx, p in enumerate(photo_posts_sorted[:2]):
+        for u in (p.get("photo_urls") or [])[:1]:
             try:
                 req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
-                with urllib.request.urlopen(req, timeout=7) as resp:
-                    raw_img = resp.read(3_500_000)
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    raw_img = resp.read(2_500_000)
                 val = _extract_table_21k_from_image_bytes(raw_img, expected_21k=expected_21k, single_side=single_side)
                 if val is not None and cfg.name == "selema_gold_telegram":
                     post_pair = [
@@ -2061,20 +2059,6 @@ def _fetch_telegram_public_preview(
                     ]
                     if post_pair and max(post_pair) > val:
                         val = max(post_pair)
-                    else:
-                        try:
-                            img_tmp = Image.open(io.BytesIO(raw_img)).convert("L")
-                            ocr_all = pytesseract.image_to_string(img_tmp, config="--psm 6 -l eng", timeout=5)
-                            pair_cands = _extract_pair_nums(ocr_all)
-                            mapped_pair = [
-                                m for n in pair_cands
-                                for m in [_match_karat_to_expected(n, expected_21k, tol=GLOBAL_BAND_TOL)[0]]
-                                if m is not None
-                            ]
-                            if mapped_pair and max(mapped_pair) > val:
-                                val = max(mapped_pair)
-                        except Exception:
-                            pass
                 if val is not None:
                     diag["reason"] = f"pic_hit:idx={p_idx}"
                     logger.info("[%s:preview_pic] extracted 21K = %.2f (idx=%d)", cfg.name, val, p_idx)
@@ -2118,7 +2102,13 @@ async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> li
         except Exception as exc:
             return cfg.name, {"_preview_diag": {"reason": f"preview_timeout_or_err:{_fmt_exc(exc)}"}}
 
-    pub_gathered = await asyncio.gather(*(_try_public(cfg) for cfg in TELEGRAM_SOURCES))
+    try:
+        pub_gathered = await asyncio.wait_for(
+            asyncio.gather(*(_try_public(cfg) for cfg in TELEGRAM_SOURCES)),
+            timeout=45,
+        )
+    except Exception:
+        pub_gathered = [(cfg.name, {"_preview_diag": {"reason": "preview_batch_timeout"}}) for cfg in TELEGRAM_SOURCES]
     pub_map = dict(pub_gathered)
     for cfg in TELEGRAM_SOURCES:
         found = pub_map.get(cfg.name)
