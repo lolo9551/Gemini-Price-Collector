@@ -49,6 +49,7 @@
     }
     .actions {
       display: flex;
+      flex-wrap: wrap;
       gap: 10px;
       align-items: center;
     }
@@ -61,7 +62,14 @@
       cursor: pointer;
       font-size: 0.9rem;
     }
-    button:hover { border-color: var(--gold); }
+    button:hover:not(:disabled) { border-color: var(--gold); }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    .btn-gold {
+      background: var(--gold);
+      color: #0f131a;
+      border-color: var(--gold);
+      font-weight: 700;
+    }
     .banner {
       background: rgba(244, 196, 78, 0.08);
       border: 1px solid rgba(244, 196, 78, 0.3);
@@ -161,6 +169,11 @@
       color: var(--text);
       font-size: 0.95rem;
     }
+    .token-input {
+      width: 240px;
+      padding: 9px 12px;
+      font-size: 0.88rem;
+    }
     .calc-result {
       margin-top: 14px;
       padding: 12px 14px;
@@ -171,16 +184,24 @@
       gap: 18px;
       font-size: 0.95rem;
     }
-    .error-box {
-      background: rgba(255, 107, 107, 0.12);
-      border: 1px solid rgba(255, 107, 107, 0.4);
-      color: #ffb3b3;
+    .error-box, .info-box {
       padding: 12px 14px;
       border-radius: 12px;
       margin-bottom: 16px;
       display: none;
     }
+    .error-box {
+      background: rgba(255, 107, 107, 0.12);
+      border: 1px solid rgba(255, 107, 107, 0.4);
+      color: #ffb3b3;
+    }
+    .info-box {
+      background: rgba(46, 204, 113, 0.12);
+      border: 1px solid rgba(46, 204, 113, 0.4);
+      color: #b7f5d0;
+    }
     .muted { color: var(--muted); font-size: 0.85rem; }
+    a { color: var(--gold); }
   </style>
 </head>
 <body>
@@ -191,7 +212,15 @@
         <div class="subtitle" id="updatedAtText">جاري تحميل البيانات...</div>
       </div>
       <div class="actions">
-        <button type="button" id="refreshBtn">تحديث الآن</button>
+        <input
+          type="password"
+          id="ghTokenInput"
+          class="token-input"
+          placeholder="GitHub PAT (Actions: Read/Write)"
+          autocomplete="off"
+        />
+        <button type="button" id="refreshBtn" class="btn-gold">تحديث الآن</button>
+        <button type="button" id="reloadJsonBtn">إعادة تحميل JSON</button>
       </div>
     </header>
 
@@ -199,6 +228,7 @@
       تنبيه: الأسعار المعروضة <strong>استرشادية فقط</strong> ومحسوبة إحصائياً من مصادر متعددة لأغراض المتابعة، وليست تسعيراً ملزماً للبيع أو الشراء ولا تشمل المصنعية أو الدمغة أو الضريبة.
     </div>
 
+    <div class="info-box" id="infoBox"></div>
     <div class="error-box" id="errorBox"></div>
 
     <div class="grid">
@@ -278,7 +308,39 @@
 
   <script>
     const PRICES_URL = "./prices.json";
+    const REPO_OWNER = "lolo9551";
+    const REPO_NAME = "Gemini-Price-Collector";
+    const WORKFLOW_FILE = "gold-prices.yml";
+    const REF_BRANCH = "main";
+    const TOKEN_KEY = "gemini_price_collector_gh_pat";
+
     let latestData = null;
+    const tokenInput = document.getElementById("ghTokenInput");
+    const refreshBtn = document.getElementById("refreshBtn");
+    const reloadJsonBtn = document.getElementById("reloadJsonBtn");
+    const infoBox = document.getElementById("infoBox");
+    const errorBox = document.getElementById("errorBox");
+
+    const savedToken = sessionStorage.getItem(TOKEN_KEY);
+    if (savedToken) tokenInput.value = savedToken;
+
+    tokenInput.addEventListener("input", () => {
+      const val = tokenInput.value.trim();
+      if (val) sessionStorage.setItem(TOKEN_KEY, val);
+      else sessionStorage.removeItem(TOKEN_KEY);
+    });
+
+    function showInfo(html) {
+      errorBox.style.display = "none";
+      infoBox.innerHTML = html;
+      infoBox.style.display = "block";
+    }
+
+    function showError(msg) {
+      infoBox.style.display = "none";
+      errorBox.textContent = msg;
+      errorBox.style.display = "block";
+    }
 
     const fmt = (num, digits = 1) => {
       if (num === null || num === undefined || Number.isNaN(Number(num))) return "—";
@@ -391,7 +453,6 @@
     }
 
     async function loadPrices(bustCache = false) {
-      const errorBox = document.getElementById("errorBox");
       errorBox.style.display = "none";
       try {
         const url = bustCache ? `${PRICES_URL}?t=${Date.now()}` : PRICES_URL;
@@ -400,12 +461,59 @@
         const data = await res.json();
         renderData(data);
       } catch (err) {
-        errorBox.textContent = `تعذر تحميل prices.json: ${err.message}`;
-        errorBox.style.display = "block";
+        showError(`تعذر تحميل prices.json: ${err.message}`);
       }
     }
 
-    document.getElementById("refreshBtn").addEventListener("click", () => loadPrices(true));
+    async function triggerWorkflowAndReload() {
+      const token = tokenInput.value.trim();
+      if (!token) {
+        showError("أدخل GitHub PAT بصلاحية Actions (Read and write) لتشغيل Workflow من المتصفح.");
+        tokenInput.focus();
+        return;
+      }
+
+      refreshBtn.disabled = true;
+      refreshBtn.textContent = "جاري الإرسال...";
+      const dispatchUrl = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/actions/workflows/${WORKFLOW_FILE}/dispatches`;
+      const actionsUrl = `https://github.com/${REPO_OWNER}/${REPO_NAME}/actions/workflows/${WORKFLOW_FILE}`;
+
+      try {
+        const res = await fetch(dispatchUrl, {
+          method: "POST",
+          headers: {
+            "Accept": "application/vnd.github+json",
+            "Authorization": `Bearer ${token}`,
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ ref: REF_BRANCH }),
+        });
+
+        if (res.status === 204) {
+          showInfo(
+            `تم إرسال أمر تشغيل <strong>Update Indicative Gold Prices</strong> (<code>${WORKFLOW_FILE}</code>). ` +
+            `<a href="${actionsUrl}" target="_blank" rel="noopener">متابعة التشغيل في GitHub Actions</a> ثم اضغط <strong>إعادة تحميل JSON</strong>.`
+          );
+          return;
+        }
+
+        let detail = `HTTP ${res.status}`;
+        try {
+          const body = await res.json();
+          if (body && body.message) detail += `: ${body.message}`;
+        } catch (_) {}
+        throw new Error(detail);
+      } catch (err) {
+        showError(`فشل تشغيل الـ workflow: ${err.message}`);
+      } finally {
+        refreshBtn.disabled = false;
+        refreshBtn.textContent = "تحديث الآن";
+      }
+    }
+
+    refreshBtn.addEventListener("click", triggerWorkflowAndReload);
+    reloadJsonBtn.addEventListener("click", () => loadPrices(true));
     document.getElementById("karatSelect").addEventListener("change", updateCalculator);
     document.getElementById("gramsInput").addEventListener("input", updateCalculator);
     document.getElementById("makingInput").addEventListener("input", updateCalculator);
