@@ -432,6 +432,19 @@ def _extract_21k_from_text(
     if seg_candidates:
         return max(seg_candidates)
 
+    # Direct Arabic/English card patterns with decimal support (e.g. ذهب عيار 21  5,725.95)
+    card_patterns = [
+        r"(?:ذهب\s*)?عيار\s*21[^\d]{0,25}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
+        r"21\s*[kK][^\d]{0,25}(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)",
+    ]
+    for pat in card_patterns:
+        for m in re.finditer(pat, _normalize_digits(cleaned_text), flags=re.I):
+            v = _clean_num(m.group(1))
+            if v is not None:
+                c, _ = _match_karat_to_expected(v, expected_21k, tol=GLOBAL_BAND_TOL)
+                if c is not None:
+                    return c
+
     if allow_loose_fallback:
         loose: list[float] = []
         for m in re.finditer(r"\b(\d{4}(?:[.,٬]\d{3})?(?:\.\d{1,2})?)\b", _normalize_digits(cleaned_text)):
@@ -634,6 +647,44 @@ def fetch_nagmadin(expected_21k: float | None = None) -> dict[str, Any]:
         err_txt = _fmt_exc(exc)
         logger.warning("[nagmadin] fetch error: %s", err_txt)
         return {"source": "nagmadin", "url": NAGMADIN_URL, "karat_21": None, "ok": False, "error": err_txt}
+
+
+async def _fetch_nagmadin_playwright_fallback(expected_21k: float | None = None) -> dict[str, Any]:
+    if async_playwright is None:
+        return {"source": "nagmadin", "url": NAGMADIN_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
+    browser = None
+    try:
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            context = await browser.new_context(
+                user_agent=(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/131.0.0.0 Safari/537.36"
+                ),
+                viewport={"width": 1366, "height": 900},
+            )
+            page = await context.new_page()
+            page.set_default_timeout(15000)
+            await page.goto(NAGMADIN_URL, wait_until="domcontentloaded", timeout=22000)
+            await page.wait_for_timeout(2000)
+            body_txt = await page.evaluate("() => (document.body && document.body.innerText) ? document.body.innerText : ''")
+            val = _extract_21k_from_text(body_txt, expected_21k=expected_21k, allow_loose_fallback=True)
+            if val is not None:
+                page_ts = _extract_page_updated_iso(body_txt)
+                logger.info("[nagmadin:playwright] extracted 21K = %.2f", val)
+                return {"source": "nagmadin", "url": NAGMADIN_URL, "karat_21": val, "price_updated_at": page_ts, "ok": True, "error": None}
+            return {"source": "nagmadin", "url": NAGMADIN_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
+    except Exception as exc:
+        err_txt = _fmt_exc(exc)
+        logger.warning("[nagmadin:playwright] error: %s", err_txt)
+        return {"source": "nagmadin", "url": NAGMADIN_URL, "karat_21": None, "ok": False, "error": f"pw_err:{err_txt}"}
+    finally:
+        if browser is not None:
+            try:
+                await browser.close()
+            except Exception:
+                pass
 
 
 def fetch_elgallagold(expected_21k: float | None = None) -> dict[str, Any]:
@@ -1224,7 +1275,10 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None) -> list
 
     async def _safe_nagmadin() -> dict[str, Any]:
         try:
-            return await asyncio.wait_for(asyncio.to_thread(fetch_nagmadin, expected_21k), timeout=25)
+            res = await asyncio.wait_for(asyncio.to_thread(fetch_nagmadin, expected_21k), timeout=25)
+            if res.get("ok"):
+                return res
+            return await asyncio.wait_for(_fetch_nagmadin_playwright_fallback(expected_21k), timeout=28)
         except Exception as exc:
             err_txt = _fmt_exc(exc)
             return {"source": "nagmadin", "url": NAGMADIN_URL, "karat_21": None, "ok": False, "error": f"isolated_err:{err_txt}"}
@@ -1637,7 +1691,7 @@ def _extract_http_last_modified_iso(headers: dict[str, str] | None) -> str | Non
 
 
 def _extract_page_updated_iso(html_or_text: str) -> str | None:
-    """Extract an on-page last-updated timestamp (ISO or Arabic month/12h) as Africa/Cairo -> UTC."""
+    """Extract an on-page last-updated timestamp (ISO, EN or AR) as Africa/Cairo -> UTC."""
     if not html_or_text:
         return None
     try:
@@ -1655,7 +1709,45 @@ def _extract_page_updated_iso(html_or_text: str) -> str | None:
     norm = _normalize_digits(re.sub(r"<[^>]+>", " ", html_or_text))
     norm = re.sub(r"\s+", " ", norm)
 
-    # Prefer explicit "last updated for price" phrasing when both price & read timestamps exist
+    en_months = {
+        "january": 1, "february": 2, "march": 3, "april": 4, "may": 5, "june": 6,
+        "july": 7, "august": 8, "september": 9, "october": 10, "november": 11, "december": 12,
+        "jan": 1, "feb": 2, "mar": 3, "apr": 4, "jun": 6, "jul": 7, "aug": 8,
+        "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+    }
+    en_month_pat = "|".join(sorted(en_months.keys(), key=len, reverse=True))
+    en_patterns = [
+        rf"(?:updated\s*(?:at|on)?|last\s*updated)\s*[:\-]?\s*(\d{{1,2}}:\d{{2}}(?::\d{{2}})?\s*(?:AM|PM|am|pm))\s*(?:[A-Za-z]+,?\s*)?(\d{{1,2}})\s+({en_month_pat})\s+(\d{{4}})",
+        rf"(?:updated\s*(?:at|on)?|last\s*updated)\s*[:\-]?\s*(?:[A-Za-z]+,?\s*)?(\d{{1,2}})\s+({en_month_pat})\s+(\d{{4}})(?:\s*(?:at|-|@)?\s*(\d{{1,2}}:\d{{2}}(?::\d{{2}})?\s*(?:AM|PM|am|pm)?))?",
+    ]
+    for idx, pat in enumerate(en_patterns):
+        m = re.search(pat, norm, flags=re.I)
+        if not m:
+            continue
+        try:
+            if idx == 0:
+                time_s, day_s, mon_s, year_s = m.group(1), m.group(2), m.group(3), m.group(4)
+            else:
+                day_s, mon_s, year_s, time_s = m.group(1), m.group(2), m.group(3), m.group(4) or "00:00"
+            month = en_months.get(mon_s.lower())
+            if not month:
+                continue
+            tm = re.match(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?$", time_s.strip(), flags=re.I)
+            if not tm:
+                continue
+            hour = int(tm.group(1))
+            minute = int(tm.group(2))
+            second = int(tm.group(3) or 0)
+            ampm = (tm.group(4) or "").lower()
+            if ampm == "pm" and hour < 12:
+                hour += 12
+            elif ampm == "am" and hour == 12:
+                hour = 0
+            dt = datetime(int(year_s), month, int(day_s), hour, minute, second, tzinfo=cairo_tz)
+            return dt.astimezone(timezone.utc).isoformat()
+        except Exception:
+            continue
+
     ar_months = {
         "يناير": 1, "فبراير": 2, "مارس": 3, "أبريل": 4, "ابريل": 4,
         "مايو": 5, "يونيو": 6, "يوليو": 7, "أغسطس": 8, "اغسطس": 8,
@@ -1663,8 +1755,8 @@ def _extract_page_updated_iso(html_or_text: str) -> str | None:
     }
     month_pat = "|".join(sorted(ar_months.keys(), key=len, reverse=True))
     ar_patterns = [
-        rf"(?:آخر\s*تحديث\s*للسعر|آخر\s*تحديث|تحديث\s*السعر)\s*[:\-]?\s*(\d{{1,2}})\s+({month_pat})\s+(\d{{4}})(?:\s*(?:في|الساعة)?\s*(\d{{1,2}}:\d{{2}}(?::\d{{2}})?))?\s*(ص|م|AM|PM|am|pm)?",
-        rf"(\d{{1,2}})\s+({month_pat})\s+(\d{{4}})(?:\s*(?:في|الساعة)?\s*(\d{{1,2}}:\d{{2}}(?::\d{{2}})?))?\s*(ص|م|AM|PM|am|pm)?",
+        rf"(?:آخر\s*تحديث\s*للسعر|آخر\s*تحديث|تحديث\s*السعر)\s*[:\-]?\s*(\d{{1,2}})\s+({month_pat})\s+(\d{{4}})(?:\s*(?:في|الساعة|-)?\s*(\d{{1,2}}:\d{{2}}(?::\d{{2}})?))?\s*(ص|م|AM|PM|am|pm)?",
+        rf"(\d{{1,2}})\s+({month_pat})\s+(\d{{4}})(?:\s*(?:في|الساعة|-)?\s*(\d{{1,2}}:\d{{2}}(?::\d{{2}})?))?\s*(ص|م|AM|PM|am|pm)?",
     ]
     for pat in ar_patterns:
         m = re.search(pat, norm, flags=re.I)
