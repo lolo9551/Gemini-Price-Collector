@@ -42,6 +42,7 @@ ISAGHA_URL = "https://market.isagha.com/"
 DAHABZAMAN_URL = "https://dahabzaman.eg/en/gold-prices#price-history"
 BULLION_TRADING_CENTER_URL = "https://ta3weem.com/ar/gold-data-sources/btc"
 DAHABMASR_URL = "https://dahabmasr.com/"
+GOLDADY_URL = "https://goldady.com/ar"
 TROY_OUNCE_GRAMS = 31.1034768
 
 
@@ -156,6 +157,7 @@ MAX_QUOTE_AGE_HOURS_BY_SOURCE: dict[str, float] = {
     "dahabzaman": 12.0,
     "bulliontradingcenter": 12.0,
     "dahabmasr": 12.0,
+    "goldady": 12.0,
     "elmanahri_telegram": 24.0,
 }
 FRESHNESS_HALF_LIFE_HOURS = 6.0
@@ -633,6 +635,46 @@ def _strip_tags(html: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+def _extract_bulliontradingcenter_21k(html_or_text: str, expected_21k: float | None = None) -> float | None:
+    """Extract 21K sell price (e.g. 5676.80) from Ta3weem BTC gold data page."""
+    if not html_or_text:
+        return None
+    norm = _normalize_digits(_strip_tags(html_or_text))
+    # Look for "ذهب عيار 21" followed by buy/sell numbers (e.g. 5,616.40  5,676.80)
+    m = re.search(r"ذهب\s*عيار\s*21(.{0,160})", norm)
+    if m:
+        seg = m.group(1)
+        nums: list[float] = []
+        for nm in re.finditer(r"\b(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)\b", seg):
+            v = _clean_num(nm.group(1))
+            if v is not None and 4200.0 <= v <= 6500.0:
+                nums.append(round(v, 2))
+        if nums:
+            if expected_21k:
+                near = [n for n in nums if abs(n - expected_21k) / expected_21k <= GLOBAL_BAND_TOL]
+                if near:
+                    return max(near)
+            return max(nums)
+    # Fallback: table rows
+    rows = re.findall(r"<tr[^>]*>(.*?)</tr>", html_or_text, flags=re.S | re.I)
+    for row in rows:
+        cells = [
+            re.sub(r"\s+", " ", _normalize_digits(_strip_tags(c))).strip()
+            for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, flags=re.S | re.I)
+        ]
+        joined = " | ".join(cells)
+        if "21" in joined and ("عيار" in joined or "ذهب" in joined):
+            nums = []
+            for c in cells:
+                for nm in re.finditer(r"\b(\d{1,2}(?:[.,٬]\d{3})*(?:\.\d{1,2})?)\b", c):
+                    v = _clean_num(nm.group(1))
+                    if v is not None and 4200.0 <= v <= 6500.0:
+                        nums.append(round(v, 2))
+            if nums:
+                return max(nums)
+    return None
+
+
 def _extract_goldbullion_21k_from_html(html: str, expected_21k: float | None = None) -> float | None:
     """Extract 21K price from Gold Bullion EG HTML table rows first, then text fallback."""
     rows = re.findall(r"<tr[^>]*>(.*?)</tr>", html, flags=re.S | re.I)
@@ -816,8 +858,43 @@ def _make_web_fetcher(source_name: str, url: str, allow_loose: bool = True):
 fetch_empireofgold = _make_web_fetcher("empireofgold", EMPIRE_OF_GOLD_URL, allow_loose=True)
 fetch_isagha = _make_web_fetcher("isagha", ISAGHA_URL, allow_loose=True)
 fetch_dahabzaman = _make_web_fetcher("dahabzaman", DAHABZAMAN_URL, allow_loose=True)
-fetch_bulliontradingcenter = _make_web_fetcher("bulliontradingcenter", BULLION_TRADING_CENTER_URL, allow_loose=True)
+def fetch_bulliontradingcenter(expected_21k: float | None = None) -> dict[str, Any]:
+    try:
+        html, hdrs = _fetch_html_with_meta(BULLION_TRADING_CENTER_URL, timeout=15, retries=1)
+        val = _extract_bulliontradingcenter_21k(html, expected_21k=expected_21k)
+        if val is None:
+            val = _extract_goldbullion_21k_from_html(html, expected_21k=expected_21k)
+        if val is None:
+            text = _strip_tags(html)
+            val = _extract_21k_from_text(text, expected_21k=expected_21k, allow_loose_fallback=False)
+        if val is not None:
+            ts = _extract_page_updated_iso(html) or _extract_http_last_modified_iso(hdrs)
+            logger.info("[bulliontradingcenter] extracted 21K = %.2f from %s", val, BULLION_TRADING_CENTER_URL)
+            return {"source": "bulliontradingcenter", "url": BULLION_TRADING_CENTER_URL, "karat_21": val, "price_updated_at": ts, "ok": True, "error": None}
+        return {"source": "bulliontradingcenter", "url": BULLION_TRADING_CENTER_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
+    except Exception as exc:
+        err_txt = _fmt_exc(exc)
+        logger.warning("[bulliontradingcenter] fetch error: %s", err_txt)
+        return {"source": "bulliontradingcenter", "url": BULLION_TRADING_CENTER_URL, "karat_21": None, "ok": False, "error": err_txt}
 fetch_dahabmasr = _make_web_fetcher("dahabmasr", DAHABMASR_URL, allow_loose=True)
+
+
+def fetch_goldady(expected_21k: float | None = None) -> dict[str, Any]:
+    try:
+        html, hdrs = _fetch_html_with_meta(GOLDADY_URL, timeout=15, retries=1)
+        val = _extract_goldbullion_21k_from_html(html, expected_21k=expected_21k)
+        if val is None:
+            text = _strip_tags(html)
+            val = _extract_21k_from_text(text, expected_21k=expected_21k, allow_loose_fallback=True)
+        if val is not None:
+            ts = _extract_page_updated_iso(html) or _extract_http_last_modified_iso(hdrs)
+            logger.info("[goldady] extracted 21K = %.2f from %s", val, GOLDADY_URL)
+            return {"source": "goldady", "url": GOLDADY_URL, "karat_21": val, "price_updated_at": ts, "ok": True, "error": None}
+        return {"source": "goldady", "url": GOLDADY_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
+    except Exception as exc:
+        err_txt = _fmt_exc(exc)
+        logger.warning("[goldady] fetch error: %s", err_txt)
+        return {"source": "goldady", "url": GOLDADY_URL, "karat_21": None, "ok": False, "error": err_txt}
 
 
 async def _fetch_banner_site_playwright_fallback(
@@ -1511,6 +1588,7 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None) -> list
         _safe_web_with_pw("dahabzaman", DAHABZAMAN_URL, fetch_dahabzaman),
         _safe_web_with_pw("bulliontradingcenter", BULLION_TRADING_CENTER_URL, fetch_bulliontradingcenter),
         _safe_web_with_pw("dahabmasr", DAHABMASR_URL, fetch_dahabmasr),
+        _safe_web_with_pw("goldady", GOLDADY_URL, fetch_goldady),
         return_exceptions=True,
     )
     defaults = [
@@ -1526,6 +1604,7 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None) -> list
         ("dahabzaman", DAHABZAMAN_URL),
         ("bulliontradingcenter", BULLION_TRADING_CENTER_URL),
         ("dahabmasr", DAHABMASR_URL),
+        ("goldady", GOLDADY_URL),
     ]
     out: list[dict[str, Any]] = []
     for (name, url), item in zip(defaults, gathered):
@@ -1862,7 +1941,14 @@ def _extract_table_21k_from_image_bytes(
                         candidates.append((1.0, round(float(val), 2)))
 
         if candidates:
-            candidates.sort(key=lambda item: item[0], reverse=True)
+            candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            top_score = candidates[0][0]
+            top_vals = [v for s, v in candidates if s == top_score]
+            if not single_side and len(top_vals) >= 2:
+                # If two close 21K candidates exist (sell/buy), prefer the higher side unless far from expected
+                s_vals = sorted(top_vals)
+                if (s_vals[-1] - s_vals[0]) <= 120.0:
+                    return s_vals[-1]
             return candidates[0][1]
         return None
     except Exception:
@@ -1953,6 +2039,21 @@ def _fetch_telegram_public_preview(
                 with urllib.request.urlopen(req, timeout=7) as resp:
                     raw_img = resp.read(3_500_000)
                 val = _extract_table_21k_from_image_bytes(raw_img, expected_21k=expected_21k, single_side=single_side)
+                if val is not None and cfg.name == "selema_gold_telegram":
+                    # Selema graphics often show sell/buy pair (e.g. 5590 / 5630); check if a higher pair value exists in OCR
+                    try:
+                        img_tmp = Image.open(io.BytesIO(raw_img)).convert("L")
+                        ocr_all = pytesseract.image_to_string(img_tmp, config="--psm 6 -l eng", timeout=5)
+                        pair_cands = _extract_pair_nums(ocr_all)
+                        mapped_pair = [
+                            m for n in pair_cands
+                            for m in [_match_karat_to_expected(n, expected_21k, tol=GLOBAL_BAND_TOL)[0]]
+                            if m is not None
+                        ]
+                        if mapped_pair and max(mapped_pair) > val:
+                            val = max(mapped_pair)
+                    except Exception:
+                        pass
                 if val is not None:
                     diag["reason"] = f"pic_hit:idx={p_idx}"
                     logger.info("[%s:preview_pic] extracted 21K = %.2f (idx=%d)", cfg.name, val, p_idx)
@@ -2451,6 +2552,7 @@ async def main(output_path: str | Path | None = None) -> None:
             {"source": "dahabzaman", "url": DAHABZAMAN_URL, "karat_21": None, "ok": False, "error": err},
             {"source": "bulliontradingcenter", "url": BULLION_TRADING_CENTER_URL, "karat_21": None, "ok": False, "error": err},
             {"source": "dahabmasr", "url": DAHABMASR_URL, "karat_21": None, "ok": False, "error": err},
+            {"source": "goldady", "url": GOLDADY_URL, "karat_21": None, "ok": False, "error": err},
         ]
 
     if isinstance(tg_res, list):
@@ -2639,8 +2741,6 @@ async def main(output_path: str | Path | None = None) -> None:
 
     sources_ok = len(valid_vals)
 
-    sources_ok = len(valid_vals)
-
     if valid_vals:
         k21 = _compute_trimmed_mean(valid_vals)
         prices = _derive_karats(k21)
@@ -2733,6 +2833,6 @@ def _parse_args() -> argparse.Namespace:
 if __name__ == "__main__":
     args = _parse_args()
     if args.check:
-        logger.info("gold_bot.py check OK (sources=%d telegram=%d)", 12 + len(TELEGRAM_SOURCES), len(TELEGRAM_SOURCES))
+        logger.info("gold_bot.py check OK (sources=%d telegram=%d)", 13 + len(TELEGRAM_SOURCES), len(TELEGRAM_SOURCES))
     else:
         run_bot(args.output)
