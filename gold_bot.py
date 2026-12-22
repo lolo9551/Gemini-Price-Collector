@@ -746,13 +746,15 @@ async def _fetch_msagold_playwright_fallback(expected_21k: float | None = None) 
                 pass
 
             rows_text = await page.evaluate(
-                    """() => {
-                        const rows = Array.from(document.querySelectorAll('table tr, [role="row"], .price-row, .gold-row'));
-                        const tableLines = rows.map(r => (r.innerText || '').replace(/\t+/g, ' | ').trim()).filter(Boolean);
-                        const bodyTxt = (document.body && document.body.innerText) ? document.body.innerText : '';
-                        return tableLines.join('\n') + '\n' + bodyTxt;
-                    }"""
-                )
+                """() => {
+                    const rows = Array.from(document.querySelectorAll('table tr, [role="row"], .price-row, .gold-row'));
+                    const tableLines = rows
+                        .map(r => (r.innerText || '').split('\t').join(' | ').trim())
+                        .filter(Boolean);
+                    const bodyTxt = (document.body && document.body.innerText) ? document.body.innerText : '';
+                    return tableLines.join('\n') + '\n' + bodyTxt;
+                }"""
+            )
             val = _extract_21k_from_text(rows_text, expected_21k=expected_21k)
             if val is not None:
                 page_ts = _extract_page_updated_iso(rows_text)
