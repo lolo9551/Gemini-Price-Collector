@@ -38,9 +38,9 @@ EDAHAB_URL = "https://edahabapp.com/"
 NAGMADIN_URL = "https://nagmadin.com/home"
 ELGALLA_URL = "https://elgallagold.com/"
 EMPIRE_OF_GOLD_URL = "https://empireofgold.co/gold-price"
-ISAGHA_URL = "https://market.isagha.com/prices"
-DAHABZAMAN_URL = "https://dahabzaman.eg/en/gold-prices"
-BULLION_TRADING_CENTER_URL = "https://shop.bulliontradingcenter.com/home"
+ISAGHA_URL = "https://market.isagha.com/"
+DAHABZAMAN_URL = "https://dahabzaman.eg/en/gold-prices#price-history"
+BULLION_TRADING_CENTER_URL = "https://ta3weem.com/ar/gold-data-sources/btc"
 DAHABMASR_URL = "https://dahabmasr.com/"
 TROY_OUNCE_GRAMS = 31.1034768
 
@@ -865,7 +865,7 @@ async def _fetch_banner_site_playwright_fallback(
                         }
                     }
                     const bodyTxt = (document.body && document.body.innerText) ? document.body.innerText : '';
-                    return parts.join('\n') + '\n' + bodyTxt;
+                    return parts.join(String.fromCharCode(10)) + String.fromCharCode(10) + bodyTxt;
                 }"""
             )
             val = _extract_goldbullion_21k_from_html(
@@ -935,10 +935,10 @@ async def _fetch_msagold_playwright_fallback(expected_21k: float | None = None) 
                 """() => {
                     const rows = Array.from(document.querySelectorAll('table tr, [role="row"], .price-row, .gold-row'));
                     const tableLines = rows
-                        .map(r => (r.innerText || '').split('\t').join(' | ').trim())
+                        .map(r => (r.innerText || '').split(String.fromCharCode(9)).join(' | ').trim())
                         .filter(Boolean);
                     const bodyTxt = (document.body && document.body.innerText) ? document.body.innerText : '';
-                    return tableLines.join('\n') + '\n' + bodyTxt;
+                    return tableLines.join(String.fromCharCode(10)) + String.fromCharCode(10) + bodyTxt;
                 }"""
             )
             val = _extract_21k_from_text(rows_text, expected_21k=expected_21k)
@@ -1321,12 +1321,12 @@ async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, 
             page = await context.new_page()
             page.set_default_timeout(18000)
 
-            await page.goto(GOLD_ERA_URL, wait_until="domcontentloaded", timeout=25000)
+            await page.goto(GOLD_ERA_URL, wait_until="domcontentloaded", timeout=15000)
             try:
-                await page.wait_for_selector("table, [class*='price'], [class*='gold'], main", timeout=9000)
+                await page.wait_for_selector("table, [class*='price'], [class*='gold'], main", timeout=5000)
             except Exception:
                 pass
-            await page.wait_for_timeout(1800)
+            await page.wait_for_timeout(900)
 
             last_snippet = ""
             for _ in range(3):
