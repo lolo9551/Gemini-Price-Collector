@@ -1592,8 +1592,15 @@ async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, 
             except Exception:
                 pass
 
-            # The page fills its table with a script: wait for the 21K row, up to 20 seconds
-            for _ in range(20):
+            # The page fills its table with a script: wait for the 21K row, up to 20 seconds.
+            # Still empty after 10 seconds: open the page again, once.
+            for second in range(20):
+                if second == 10:
+                    logger.info("[gold_era] table still empty after 10 s: reloading once")
+                    try:
+                        await page.reload(wait_until="domcontentloaded", timeout=12000)
+                    except Exception as exc:
+                        logger.info("[gold_era] reload: %s", _fmt_exc(exc))
                 try:
                     shown = await page.locator("body").inner_text()
                 except Exception:
