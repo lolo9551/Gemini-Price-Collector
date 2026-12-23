@@ -762,13 +762,23 @@ def fetch_edahab(expected_21k: float | None = None) -> dict[str, Any]:
         return {"source": "edahab", "url": EDAHAB_URL, "karat_21": None, "ok": False, "error": err_txt}
 
 
+def _extract_nagmadin_21k(text: str) -> float | None:
+    """21K price from its own box ("ذهب عيار 21 5,608.96 ج.م/جرام"), never a bar or coin price from the shop below it."""
+    flat = re.sub(r"\s+", " ", _normalize_digits(text or ""))
+    box = {}
+    for karat in (18, 21, 24):
+        m = re.search(rf"ذهب عيار {karat} (\d{{1,2}},?\d{{3}}(?:\.\d{{1,2}})?) ?ج\.م\.? ?/ ?جرام", flat)
+        if m:
+            box[karat] = float(m[1].replace(",", ""))
+    if 21 not in box or any(abs(v * 21 / k / box[21] - 1) > 0.01 for k, v in box.items()):
+        return None
+    return round(box[21], 2)
+
+
 def fetch_nagmadin(expected_21k: float | None = None) -> dict[str, Any]:
     try:
         html, hdrs = _fetch_html_with_meta(NAGMADIN_URL, timeout=15, retries=1)
-        val = _extract_goldbullion_21k_from_html(html, expected_21k=expected_21k)
-        if val is None:
-            text = _strip_tags(html)
-            val = _extract_21k_from_text(text, expected_21k=expected_21k, allow_loose_fallback=True)
+        val = _extract_nagmadin_21k(_strip_tags(html))
         if val is not None:
             ts = _extract_page_updated_iso(html) or _extract_http_last_modified_iso(hdrs)
             logger.info("[nagmadin] extracted 21K = %.2f from %s", val, NAGMADIN_URL)
@@ -798,13 +808,18 @@ async def _fetch_nagmadin_playwright_fallback(expected_21k: float | None = None)
             page = await context.new_page()
             page.set_default_timeout(15000)
             await page.goto(NAGMADIN_URL, wait_until="domcontentloaded", timeout=22000)
-            await page.wait_for_timeout(2000)
-            body_txt = await page.evaluate("() => (document.body && document.body.innerText) ? document.body.innerText : ''")
-            val = _extract_21k_from_text(body_txt, expected_21k=expected_21k, allow_loose_fallback=True)
+            val, body_txt = None, ""
+            for _ in range(20):  # the price boxes are filled by a script: wait for the 21K one
+                body_txt = await page.evaluate("() => (document.body && document.body.innerText) ? document.body.innerText : ''")
+                val = _extract_nagmadin_21k(body_txt)
+                if val is not None:
+                    break
+                await page.wait_for_timeout(1000)
             if val is not None:
                 page_ts = _extract_page_updated_iso(body_txt)
                 logger.info("[nagmadin:playwright] extracted 21K = %.2f", val)
                 return {"source": "nagmadin", "url": NAGMADIN_URL, "karat_21": val, "price_updated_at": page_ts, "ok": True, "error": None}
+            logger.warning("[nagmadin] no 21K box after 20 s | page shows %r", " ".join(body_txt.split())[:300])
             return {"source": "nagmadin", "url": NAGMADIN_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
     except Exception as exc:
         err_txt = _fmt_exc(exc)
@@ -1705,7 +1720,7 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None) -> list
             res = await asyncio.wait_for(asyncio.to_thread(fetch_nagmadin, expected_21k), timeout=25)
             if res.get("ok"):
                 return res
-            return await asyncio.wait_for(_fetch_nagmadin_playwright_fallback(expected_21k), timeout=28)
+            return await asyncio.wait_for(_fetch_nagmadin_playwright_fallback(expected_21k), timeout=55)
         except Exception as exc:
             err_txt = _fmt_exc(exc)
             return {"source": "nagmadin", "url": NAGMADIN_URL, "karat_21": None, "ok": False, "error": f"isolated_err:{err_txt}"}
@@ -2110,6 +2125,15 @@ def _extract_table_21k_from_image_bytes(
         _safe_unlink(tmp_path)
 
 
+def _extract_selema_21k(text: str) -> float | None:
+    """What you pay for 21K, from a post that says only "Gold 5610 5640"."""
+    m = re.fullmatch(r"Gold (\d,?\d{3}(?:\.\d+)?) (\d,?\d{3}(?:\.\d+)?)", " ".join(_normalize_digits(text or "").split()), re.I)
+    if not m:
+        return None
+    pair = sorted(float(x.replace(",", "")) for x in m.groups())
+    return round(pair[1], 2) if pair[1] / pair[0] - 1 <= 0.03 else None
+
+
 def _fetch_telegram_public_preview(
     cfg: TelegramSourceConfig,
     expected_21k: float | None = None,
@@ -2160,6 +2184,8 @@ def _fetch_telegram_public_preview(
         txt = _normalize_digits(raw_txt)
         if cfg.name == "elmanahri_telegram":
             val, origin = _extract_elmanahri_21k_from_text(txt, expected_21k=expected_21k)
+        elif cfg.name == "selema_gold_telegram" and _extract_selema_21k(txt) is not None:
+            val, origin = _extract_selema_21k(txt), "public_preview_gold_pair"
         else:
             val, origin = _extract_tg_value_with_origin(
                 txt,
