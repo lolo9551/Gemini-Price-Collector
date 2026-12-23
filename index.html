@@ -228,6 +228,11 @@
       تنبيه: الأسعار المعروضة <strong>استرشادية فقط</strong> ومحسوبة إحصائياً من مصادر متعددة لأغراض المتابعة، وليست تسعيراً ملزماً للبيع أو الشراء ولا تشمل المصنعية أو الدمغة أو الضريبة.
     </div>
 
+    <form class="actions" id="lockForm" style="display:none; margin-bottom:16px">
+      <input type="password" id="lockInput" class="token-input" placeholder="كلمة مرور الأسعار" autocomplete="current-password" />
+      <button type="submit" class="btn-gold">فتح الأسعار</button>
+    </form>
+
     <div class="info-box" id="infoBox"></div>
     <div class="error-box" id="errorBox"></div>
 
@@ -452,13 +457,73 @@
       updateCalculator();
     }
 
+    // prices.json is locked with a password (lock.py). The browser remembers it as a key that cannot be read back.
+    const LOCK_ROUNDS = 600000;
+    const lockForm = document.getElementById("lockForm");
+    const lockInput = document.getElementById("lockInput");
+    let lockKey = null;
+
+    function lockStore(mode, work) {
+      return new Promise((resolve) => {
+        try {
+          const open = indexedDB.open("gemini_price_lock", 1);
+          open.onupgradeneeded = () => open.result.createObjectStore("keys");
+          open.onerror = () => resolve(null);
+          open.onsuccess = () => {
+            const ask = work(open.result.transaction("keys", mode).objectStore("keys"));
+            ask.onsuccess = () => resolve(ask.result);
+            ask.onerror = () => resolve(null);
+          };
+        } catch (_) { resolve(null); }
+      });
+    }
+
+    function askPassword(msg) {
+      document.getElementById("updatedAtText").textContent = "الأسعار مقفلة بكلمة مرور";
+      lockForm.style.display = "";
+      if (msg) showError(msg);
+    }
+
+    async function unlockPrices(file, key) {
+      const data = Uint8Array.from(atob(file.data), (c) => c.charCodeAt(0));
+      const bits = new Uint8Array(await crypto.subtle.deriveBits(
+        { name: "PBKDF2", hash: "SHA-256", salt: data.slice(8, 16), iterations: LOCK_ROUNDS }, key, 768));
+      const sealKey = await crypto.subtle.importKey("raw", bits.slice(64), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+      const seal = Uint8Array.from(file.seal.match(/../g), (h) => parseInt(h, 16));
+      if (!(await crypto.subtle.verify("HMAC", sealKey, seal, data))) return null;
+      const aes = await crypto.subtle.importKey("raw", bits.slice(0, 32), "AES-CBC", false, ["decrypt"]);
+      const text = await crypto.subtle.decrypt({ name: "AES-CBC", iv: bits.slice(32, 48) }, aes, data.slice(16));
+      return JSON.parse(new TextDecoder().decode(text));
+    }
+
+    lockForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const word = lockInput.value.trim();
+      if (!word) return;
+      lockKey = await crypto.subtle.importKey("raw", new TextEncoder().encode(word), "PBKDF2", false, ["deriveBits"]);
+      loadPrices(true);
+    });
+
     async function loadPrices(bustCache = false) {
       errorBox.style.display = "none";
       try {
         const url = bustCache ? `${PRICES_URL}?t=${Date.now()}` : PRICES_URL;
         const res = await fetch(url, { cache: "no-store" });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
+        let data = await res.json();
+        if (data.locked) {
+          const typed = lockKey;
+          const key = typed || await lockStore("readonly", (s) => s.get("key"));
+          if (!key) return askPassword();
+          data = await unlockPrices(data, key);
+          if (!data) {
+            lockKey = null;
+            return askPassword("كلمة المرور غير صحيحة.");
+          }
+          if (typed) lockStore("readwrite", (s) => s.put(typed, "key"));
+          lockInput.value = "";
+          lockForm.style.display = "none";
+        }
         renderData(data);
       } catch (err) {
         showError(`تعذر تحميل prices.json: ${err.message}`);

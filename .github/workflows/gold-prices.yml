@@ -65,13 +65,19 @@ jobs:
           ENABLE_SCREENSHOT_OCR: "1"
           DEBUG_SNIPPETS: "1"
           SKIP_SOURCES: ${{ inputs.skip }}
+          PRICE_PASSWORD: ${{ secrets.PRICE_PASSWORD }}
         run: |
           python -m py_compile gold_bot.py
           python gold_bot.py --check
-          python - <<'EOF'
+          python lock.py open prices.json
+          result=0
+          env -u PRICE_PASSWORD python - > /tmp/run.log 2>&1 <<'EOF' || result=$?
           from gold_bot import run_bot
           run_bot(output_path="prices.json")
           EOF
+          python lock.py hide /tmp/run.log
+          [ "$result" = 0 ] || exit "$result"
+          python lock.py close prices.json
 
       - name: Commit and push updated prices.json
         run: |
