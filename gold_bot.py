@@ -726,15 +726,61 @@ def fetch_goldbullioneg(expected_21k: float | None = None) -> dict[str, Any]:
     return {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": None, "ok": False, "error": last_err}
 
 
+def _cairo_iso(year: str, month: int, day: str, hour: int, minute: str) -> str | None:
+    try:
+        return datetime(int(year), month, int(day), hour, int(minute), tzinfo=ZoneInfo("Africa/Cairo")).astimezone(timezone.utc).isoformat()
+    except ValueError:
+        return None
+
+
+def _checked_21k(rows: dict[int, tuple[float, float]]) -> float | None:
+    """What you pay for 21K, only if the two sides are close and 24K fits it (so 24K can never pass for 21K)."""
+    if 21 not in rows:
+        return None
+    pay, get = max(rows[21]), min(rows[21])
+    if pay / get - 1 > 0.03 or (24 in rows and abs(max(rows[24]) * 21 / 24 / pay - 1) > 0.01):
+        return None
+    return round(pay, 2)
+
+
+def _extract_btc_21k(html: str) -> tuple[float | None, str | None]:
+    """Table row: "ذهب عيار 21 5,577.00 0.250% 5,648.20 0.252% 08:21 23/12/2026" - price and its own time."""
+    flat = re.sub(r"\s+", " ", _normalize_digits(_strip_tags(html or "")))
+    rows, stamp = {}, None
+    for m in re.finditer(r"ذهب عيار (24|21)((?:(?!عيار|جنيه).){10,140}?)(\d{1,2}):(\d\d) ?(\d{1,2})/(\d{1,2})/(20\d\d)", flat):
+        prices = [float(x.replace(",", "")) for x in re.findall(r"\d,\d{3}(?:\.\d+)?", m[2])]
+        if len(prices) == 2:
+            rows[int(m[1])] = (prices[0], prices[1])
+            if m[1] == "21":
+                stamp = _cairo_iso(m[7], int(m[6]), m[5], int(m[3]), m[4])
+    val = _checked_21k(rows)
+    return val, stamp if val is not None else None
+
+
+def _extract_golden_circle_21k(html: str) -> tuple[float | None, str | None]:
+    """Table row: "جرام عيار 21 5,674.96 ج.م 5,654.96 ج.م" and "آخر تحديث: ٢٣ ديسمبر ٢٠٢٦ في ٨:٢٢ ص"."""
+    flat = re.sub(r"\s+", " ", _normalize_digits(_strip_tags(html or "")))
+    rows = {}
+    for m in re.finditer(r"جرام عيار (24|21)(?!\d)((?:(?!جرام|عيار).){10,160})", flat):
+        prices = [float(x.replace(",", "")) for x in re.findall(r"\d,\d{3}(?:\.\d+)?", m[2])][:2]
+        if len(prices) == 2:
+            rows.setdefault(int(m[1]), (prices[0], prices[1]))
+    val = _checked_21k(rows)
+    months = "يناير فبراير مارس أبريل مايو يونيو يوليو أغسطس سبتمبر أكتوبر نوفمبر ديسمبر".split()
+    t = re.search(r"آخر تحديث: ?(\d{1,2}) (\S+) (20\d\d) في (\d{1,2}):(\d\d) ([صم])", flat)
+    stamp = _cairo_iso(t[3], months.index(t[2]) + 1, t[1], int(t[4]) % 12 + (12 if t[6] == "م" else 0), t[5]) if t and t[2] in months else None
+    return val, stamp if val is not None else None
+
+
 def fetch_golden_circle(expected_21k: float | None = None) -> dict[str, Any]:
     try:
         html, hdrs = _fetch_html_with_meta(GOLDEN_CIRCLE_URL, timeout=15, retries=1)
-        val = _extract_goldbullion_21k_from_html(html, expected_21k=expected_21k)
-        if val is None:
+        val, page_ts = _extract_golden_circle_21k(html)
+        if val is None:  # the table changed: read it the older way
             text = _strip_tags(html)
             val = _extract_21k_from_text(text, expected_21k=expected_21k, allow_loose_fallback=True)
         if val is not None:
-            ts = _extract_http_last_modified_iso(hdrs)
+            ts = page_ts or _extract_http_last_modified_iso(hdrs)
             logger.info("[golden_circle] extracted 21K = %.2f from %s", val, GOLDEN_CIRCLE_URL)
             return {"source": "golden_circle", "url": GOLDEN_CIRCLE_URL, "karat_21": val, "price_updated_at": ts, "ok": True, "error": None}
         return {"source": "golden_circle", "url": GOLDEN_CIRCLE_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
@@ -908,14 +954,9 @@ def fetch_dahabzaman(expected_21k: float | None = None) -> dict[str, Any]:
 def fetch_bulliontradingcenter(expected_21k: float | None = None) -> dict[str, Any]:
     try:
         html, hdrs = _fetch_html_with_meta(BULLION_TRADING_CENTER_URL, timeout=15, retries=1)
-        val = _extract_bulliontradingcenter_21k(html, expected_21k=expected_21k)
-        if val is None:
-            val = _extract_goldbullion_21k_from_html(html, expected_21k=expected_21k)
-        if val is None:
-            text = _strip_tags(html)
-            val = _extract_21k_from_text(text, expected_21k=expected_21k, allow_loose_fallback=False)
+        val, page_ts = _extract_btc_21k(html)
         if val is not None:
-            ts = _extract_page_updated_iso(html) or _extract_http_last_modified_iso(hdrs)
+            ts = page_ts
             logger.info("[bulliontradingcenter] extracted 21K = %.2f from %s", val, BULLION_TRADING_CENTER_URL)
             return {"source": "bulliontradingcenter", "url": BULLION_TRADING_CENTER_URL, "karat_21": val, "price_updated_at": ts, "ok": True, "error": None}
         return {"source": "bulliontradingcenter", "url": BULLION_TRADING_CENTER_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
@@ -1701,6 +1742,13 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None) -> list
             err_txt = _fmt_exc(exc)
             return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": f"isolated_err:{err_txt}"}
 
+    async def _safe_btc() -> dict[str, Any]:
+        # only the table row counts: the general reader took the 24K price here
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(fetch_bulliontradingcenter, expected_21k), timeout=35)
+        except Exception as exc:
+            return {"source": "bulliontradingcenter", "url": BULLION_TRADING_CENTER_URL, "karat_21": None, "ok": False, "error": f"isolated_err:{_fmt_exc(exc)}"}
+
     async def _safe_golden_circle() -> dict[str, Any]:
         try:
             return await asyncio.wait_for(asyncio.to_thread(fetch_golden_circle, expected_21k), timeout=25)
@@ -1756,7 +1804,7 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None) -> list
         _safe_web_with_pw("empireofgold", EMPIRE_OF_GOLD_URL, fetch_empireofgold),
         _safe_web_with_pw("isagha", ISAGHA_URL, fetch_isagha),
         _safe_web_with_pw("dahabzaman", DAHABZAMAN_URL, fetch_dahabzaman),
-        _safe_web_with_pw("bulliontradingcenter", BULLION_TRADING_CENTER_URL, fetch_bulliontradingcenter),
+        _safe_btc(),
         _safe_web_with_pw("dahabmasr", DAHABMASR_URL, fetch_dahabmasr),
         _safe_goldady(lambda: _safe_web_with_pw("goldady", GOLDADY_URL, fetch_goldady)),
         return_exceptions=True,
