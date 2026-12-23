@@ -9,9 +9,10 @@ import sys
 import time
 import urllib.request
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import io
 import urllib.error
@@ -928,6 +929,69 @@ def fetch_goldady(expected_21k: float | None = None) -> dict[str, Any]:
         return {"source": "goldady", "url": GOLDADY_URL, "karat_21": None, "ok": False, "error": err_txt}
 
 
+def _extract_goldady_21k(text: str, now: datetime | None = None) -> tuple[float | None, str | None]:
+    """21K buy price and "last update" time from Goldady's price strip; (None, None) while the strip is still empty."""
+    flat = re.sub(r"\s+", " ", _normalize_digits(text or ""))
+    num = r"(\d{1,2},?\d{3}(?: ?\.\d{1,2})?)"
+    m = re.search(r"الذهب عيار 21 شراء " + num + r" ?ج\.م\.? بيع " + num, flat)
+    if not m:
+        return None, None
+    buy, sell = (float(x.replace(",", "").replace(" ", "")) for x in m.groups())
+    if not 0 <= buy - sell <= buy * 0.03:
+        return None, None
+    months = "يناير فبراير مارس أبريل مايو يونيو يوليو أغسطس سبتمبر أكتوبر نوفمبر ديسمبر".split()
+    stamp = None
+    t = re.search(r"آخر تحديث (\d{1,2}) (\S+?)[،,]? (\d{1,2}):(\d\d) ([صم])", flat)
+    if t and t[2] in months:
+        cairo = ZoneInfo("Africa/Cairo")
+        now = now or datetime.now(timezone.utc)
+        hour = int(t[3]) % 12 + (12 if t[5] == "م" else 0)
+        try:
+            at = datetime(now.astimezone(cairo).year, months.index(t[2]) + 1, int(t[1]), hour, int(t[4]), tzinfo=cairo)
+            if at > now + timedelta(days=1):  # a December price read in January
+                at = at.replace(year=at.year - 1)
+            stamp = at.astimezone(timezone.utc).isoformat()
+        except ValueError:
+            pass
+    return round(buy, 2), stamp
+
+
+async def _fetch_goldady_strip() -> dict[str, Any] | None:
+    """Goldady fills its price strip with a script some seconds after the page opens: wait for the 21K box."""
+    if async_playwright is None:
+        return None
+    try:
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            try:
+                # Cairo time, so that the "last update" time means the same everywhere
+                context = await browser.new_context(viewport={"width": 1366, "height": 900}, timezone_id="Africa/Cairo", locale="ar-EG")
+                page = await context.new_page()
+                await page.goto(GOLDADY_URL, wait_until="domcontentloaded", timeout=24000)
+                for _ in range(20):
+                    val, ts = _extract_goldady_21k(await page.evaluate("() => document.body ? document.body.innerText : ''"))
+                    if val is not None:
+                        logger.info("[goldady:strip] extracted 21K = %.2f (page time %s)", val, ts)
+                        return {"source": "goldady", "url": GOLDADY_URL, "karat_21": val, "price_updated_at": ts, "ok": True, "error": None}
+                    await page.wait_for_timeout(1000)
+                shown = await page.evaluate("() => document.body ? document.body.innerText : ''")
+                logger.warning("[goldady] no 21K box after 20 s | page shows %r", " ".join(shown.split())[:300])
+            finally:
+                await browser.close()
+    except Exception as exc:
+        logger.warning("[goldady:strip] error: %s", _fmt_exc(exc))
+    return None
+
+
+async def _safe_goldady(older_way: Any) -> dict[str, Any]:
+    try:
+        got = await asyncio.wait_for(_fetch_goldady_strip(), timeout=50)
+    except Exception as exc:
+        logger.warning("[goldady:strip] error: %s", _fmt_exc(exc))
+        got = None
+    return got or await older_way()  # the strip changed: read it the older way rather than lose the source
+
+
 async def _fetch_banner_site_playwright_fallback(
     source_name: str,
     url: str,
@@ -1679,7 +1743,7 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None) -> list
         _safe_web_with_pw("dahabzaman", DAHABZAMAN_URL, fetch_dahabzaman),
         _safe_web_with_pw("bulliontradingcenter", BULLION_TRADING_CENTER_URL, fetch_bulliontradingcenter),
         _safe_web_with_pw("dahabmasr", DAHABMASR_URL, fetch_dahabmasr),
-        _safe_web_with_pw("goldady", GOLDADY_URL, fetch_goldady),
+        _safe_goldady(lambda: _safe_web_with_pw("goldady", GOLDADY_URL, fetch_goldady)),
         return_exceptions=True,
     )
     defaults = [
