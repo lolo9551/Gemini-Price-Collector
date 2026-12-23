@@ -4,8 +4,11 @@ import json
 import logging
 import os
 import re
+import shutil
 import statistics
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from dataclasses import dataclass
@@ -1544,6 +1547,35 @@ def _extract_gold_era_21k(text: str) -> float | None:
     return None
 
 
+def _fetch_gold_era_chrome() -> dict[str, Any] | None:
+    """First method, the same as the gold-test bot: Chrome opens the page, runs its scripts and hands over the result."""
+    chrome = next(filter(None, map(shutil.which, ("google-chrome", "chrome", "chromium", "chromium-browser"))), None)
+    if not chrome:
+        logger.info("[gold_era:chrome] no Chrome on this computer")
+        return None
+    try:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
+            done = subprocess.run(
+                [chrome, "--headless=new", "--disable-gpu", "--no-sandbox", "--disable-dev-shm-usage",
+                 f"--user-data-dir={profile}", "--user-agent=GramGinehPriceTest/1.0 (reads public price pages twice an hour)",
+                 "--lang=ar", "--blink-settings=imagesEnabled=false", "--virtual-time-budget=12000",
+                 "--timeout=20000", "--dump-dom", GOLD_ERA_URL],
+                capture_output=True, timeout=40,
+            )
+    except Exception as exc:
+        logger.info("[gold_era:chrome] %s", _fmt_exc(exc))
+        return None
+    text = _strip_tags(done.stdout.decode("utf-8", "replace"))
+    val = _extract_gold_era_21k(text)
+    if val is None:
+        logger.info("[gold_era:chrome] no 21K row (%s): trying the older method", _why_no_price("", text))
+        return None
+    t = re.search(r"Last update time: ?(20\d\d)-(\d\d)-(\d\d) (\d{1,2}):(\d\d) ([AP])M", text)
+    ts = _cairo_iso(t[1], int(t[2]), t[3], int(t[4]) % 12 + (12 if t[6] == "P" else 0), t[5]) if t else None
+    logger.info("[gold_era:chrome] extracted 21K = %.2f (page time %s)", val, ts)
+    return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "price_updated_at": ts, "ok": True, "error": None}
+
+
 async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, Any]:
     # Fast HTTP pass first: only the 21K row of the price table counts
     try:
@@ -1744,6 +1776,9 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None) -> list
 
     async def _safe_era() -> dict[str, Any]:
         try:
+            got = await asyncio.to_thread(_fetch_gold_era_chrome)
+            if got:
+                return got
             return await asyncio.wait_for(_fetch_gold_era_async(expected_21k), timeout=75)
         except Exception as exc:
             err_txt = _fmt_exc(exc)
