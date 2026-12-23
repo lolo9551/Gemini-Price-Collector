@@ -999,6 +999,21 @@ async def _fetch_banner_site_playwright_fallback(
                 pass
 
 
+def _why_no_price(title: str, text: str) -> str:
+    """Name the reason when a page came back without a 21K price."""
+    shown = " ".join(f"{title} {text}".split())
+    if len(shown) < 3000 and re.search(
+        r"just a moment|one moment|please wait|checking your browser|verify(ing)? (that )?you are (a )?human|not a robot|captcha|security check",
+        shown, re.I,
+    ):
+        return "robot_check"
+    if re.search(r"loading", shown, re.I):
+        return "still_loading"
+    if len(shown) < 200:
+        return "empty_page"
+    return "21k_not_found"
+
+
 def fetch_msagold(expected_21k: float | None = None) -> dict[str, Any]:
     try:
         html, hdrs = _fetch_html_with_meta(MSAGOLD_URL)
@@ -1055,8 +1070,10 @@ async def _fetch_msagold_playwright_fallback(expected_21k: float | None = None) 
                 logger.info("[msagold:playwright] extracted 21K = %.2f", val)
                 return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": val, "price_updated_at": page_ts, "ok": True, "error": None}
 
-            logger.info("[msagold] 21k_not_found in HTML (expected_21k=%s)", expected_21k)
-            return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
+            title = await page.title()
+            why = _why_no_price(title, rows_text)
+            logger.warning("[msagold] no price: %s | title=%r | page shows %r", why, title[:80], " ".join(rows_text.split())[:180])
+            return {"source": "msagold", "url": MSAGOLD_URL, "karat_21": None, "ok": False, "error": why}
     except Exception as exc:
         err_txt = _fmt_exc(exc)
         logger.warning("[msagold:playwright] error: %s", err_txt)
@@ -1395,21 +1412,29 @@ def _ocr_table_fast(img_path: Path, expected_21k: float | None = None) -> str:
         return ""
 
 
+def _extract_gold_era_21k(text: str) -> float | None:
+    """21K buy price from its own row, "Local Gold 21 <buy> <sell>"; None while the table is still loading."""
+    flat = re.sub(r"\s+", " ", _normalize_digits(text or ""))
+    num = r"(\d{1,2},?\d{3}(?:\.\d{1,2})?)"
+    m = re.search(r"Local Gold 21K? (?:EGP )?" + num + r" (?:EGP )?" + num, flat, re.I)
+    if m:
+        buy, sell = (float(x.replace(",", "")) for x in m.groups())
+        if 0 <= buy - sell <= buy * 0.03:
+            return round(buy, 2)
+    return None
+
+
 async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, Any]:
-    # Fast HTTP pass first (English & Arabic pages)
-    for url in (GOLD_ERA_URL, "https://gold-era.eg/ar/gold-price/", "https://gold-era.eg/"):
-        try:
-            html_txt, hdrs = await asyncio.to_thread(_fetch_html_with_meta, url, 8, 0)
-            val = _extract_goldbullion_21k_from_html(html_txt, expected_21k=expected_21k)
-            if val is None:
-                txt = _strip_tags(html_txt)
-                val = _extract_21k_from_text(txt, expected_21k=expected_21k, allow_loose_fallback=True)
-            if val is not None:
-                ts = _extract_page_updated_iso(html_txt) or _extract_http_last_modified_iso(hdrs)
-                logger.info("[gold_era:http] extracted 21K = %.2f from %s", val, url)
-                return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "price_updated_at": ts, "ok": True, "error": None}
-        except Exception:
-            continue
+    # Fast HTTP pass first: only the 21K row of the price table counts
+    try:
+        html_txt, hdrs = await asyncio.to_thread(_fetch_html_with_meta, GOLD_ERA_URL, 8, 0)
+        val = _extract_gold_era_21k(_strip_tags(html_txt))
+        if val is not None:
+            ts = _extract_page_updated_iso(html_txt) or _extract_http_last_modified_iso(hdrs)
+            logger.info("[gold_era:http] extracted 21K = %.2f from the price table", val)
+            return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": val, "price_updated_at": ts, "ok": True, "error": None}
+    except Exception:
+        pass
 
     if async_playwright is None:
         return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": "playwright_not_installed"}
@@ -1446,8 +1471,27 @@ async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, 
                 await page.wait_for_selector("table, [class*='price'], [class*='gold'], main", timeout=5000)
             except Exception:
                 pass
-            await page.wait_for_timeout(900)
 
+            # The page fills its table with a script: wait for the 21K row, up to 20 seconds
+            for _ in range(20):
+                try:
+                    shown = await page.locator("body").inner_text()
+                except Exception:
+                    shown = ""
+                val = _extract_gold_era_21k(shown)
+                if val is not None:
+                    logger.info("[gold_era:table] extracted 21K = %.2f", val)
+                    return {
+                        "source": "gold_era",
+                        "url": GOLD_ERA_URL,
+                        "karat_21": val,
+                        "price_updated_at": _extract_page_updated_iso(shown),
+                        "ok": True,
+                        "error": None,
+                    }
+                await page.wait_for_timeout(1000)
+
+            # The table changed or never came: the older way of reading
             last_snippet = ""
             for _ in range(3):
                 chunks: list[str] = []
@@ -1532,8 +1576,9 @@ async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, 
                 "error": None,
             }
 
-        logger.warning("[gold_era] table_ocr_no_21k snippet=%r", last_snippet)
-        return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": "table_ocr_no_21k"}
+        why = _why_no_price("", last_snippet)
+        logger.warning("[gold_era] no price: %s | page shows %r", why, last_snippet)
+        return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": why}
     except Exception as exc:
         err_txt = _fmt_exc(exc)
         logger.warning("[gold_era] error: %s", err_txt)
@@ -1572,7 +1617,7 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None) -> list
 
     async def _safe_era() -> dict[str, Any]:
         try:
-            return await asyncio.wait_for(_fetch_gold_era_async(expected_21k), timeout=35)
+            return await asyncio.wait_for(_fetch_gold_era_async(expected_21k), timeout=75)
         except Exception as exc:
             err_txt = _fmt_exc(exc)
             return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": f"isolated_err:{err_txt}"}
