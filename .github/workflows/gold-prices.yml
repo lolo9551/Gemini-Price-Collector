@@ -1,9 +1,15 @@
 name: Update Indicative Gold Prices
 
 on:
-  schedule:
-    - cron: "*/30 * * * *"
+  # GitHub's own schedule started only a few runs a day, so a Google timer starts this now.
+  # schedule:
+  #   - cron: "*/30 * * * *"
   workflow_dispatch:
+    inputs:
+      skip:
+        description: "Sources to leave out, with commas between them (the timer leaves out goldbullioneg)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -58,6 +64,7 @@ jobs:
           TG_SESSION: ${{ secrets.TG_SESSION }}
           ENABLE_SCREENSHOT_OCR: "1"
           DEBUG_SNIPPETS: "1"
+          SKIP_SOURCES: ${{ inputs.skip }}
         run: |
           python -m py_compile gold_bot.py
           python gold_bot.py --check

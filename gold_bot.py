@@ -1518,6 +1518,9 @@ async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, 
 
 async def _fetch_web_sources_isolated(expected_21k: float | None = None) -> list[dict[str, Any]]:
     async def _safe_bullion() -> dict[str, Any]:
+        # Timed runs leave Gold Bullion out: its terms ask for permission before a bot collects its data.
+        if "goldbullioneg" in os.getenv("SKIP_SOURCES", "").replace(" ", "").split(","):
+            return {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": None, "ok": False, "error": "skipped"}
         try:
             return await asyncio.wait_for(asyncio.to_thread(fetch_goldbullioneg, expected_21k), timeout=30)
         except Exception as exc:
