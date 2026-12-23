@@ -857,7 +857,38 @@ def _make_web_fetcher(source_name: str, url: str, allow_loose: bool = True):
 
 fetch_empireofgold = _make_web_fetcher("empireofgold", EMPIRE_OF_GOLD_URL, allow_loose=True)
 fetch_isagha = _make_web_fetcher("isagha", ISAGHA_URL, allow_loose=True)
-fetch_dahabzaman = _make_web_fetcher("dahabzaman", DAHABZAMAN_URL, allow_loose=True)
+_fetch_dahabzaman_general = _make_web_fetcher("dahabzaman", DAHABZAMAN_URL, allow_loose=True)
+
+
+def _extract_dahabzaman_21k(html: str) -> float | None:
+    """21K buy price from the price table, not the "Latest buy" figure of the history chart above it."""
+    text = re.sub(r"\s+", " ", _normalize_digits(_strip_tags(html or "")))
+    num = r"(\d{1,2},?\d{3}(?:\.\d{1,2})?)"
+    for pattern in (
+        r"\b21K Gold Prices(?:(?!\d\dK ).){0,80}?Buy " + num + r" ?LE Sell " + num + r" ?LE",
+        r"Market Price(?:(?!\d\dK ).){0,40}?Buy Price " + num + r" ?LE Sell Price " + num + r" ?LE",
+    ):
+        m = re.search(pattern, text)
+        if m:
+            buy, sell = (float(x.replace(",", "")) for x in m.groups())
+            if 0 <= buy - sell <= buy * 0.03:
+                return round(buy, 2)
+    return None
+
+
+def fetch_dahabzaman(expected_21k: float | None = None) -> dict[str, Any]:
+    try:
+        html, hdrs = _fetch_html_with_meta(DAHABZAMAN_URL, timeout=15, retries=1)
+        val = _extract_dahabzaman_21k(html)
+        if val is not None and (not expected_21k or abs(val - expected_21k) / expected_21k <= GLOBAL_BAND_TOL):
+            ts = _extract_page_updated_iso(html) or _extract_http_last_modified_iso(hdrs)
+            logger.info("[dahabzaman] extracted 21K = %.2f from the price table", val)
+            return {"source": "dahabzaman", "url": DAHABZAMAN_URL, "karat_21": val, "price_updated_at": ts, "ok": True, "error": None}
+    except Exception as exc:
+        logger.warning("[dahabzaman] table read error: %s", _fmt_exc(exc))
+    return _fetch_dahabzaman_general(expected_21k)  # the page changed: read it the old way rather than lose the source
+
+
 def fetch_bulliontradingcenter(expected_21k: float | None = None) -> dict[str, Any]:
     try:
         html, hdrs = _fetch_html_with_meta(BULLION_TRADING_CENTER_URL, timeout=15, retries=1)
