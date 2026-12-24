@@ -7,6 +7,7 @@ import re
 import shutil
 import statistics
 import subprocess
+import threading
 import sys
 import tempfile
 import time
@@ -1331,6 +1332,122 @@ def _collector_digit(blob: list[Any], width: int) -> str:
     return d if best < 0.24 and (second - best) > 0.012 else "?"
 
 
+# ---- picture memory: every picture of a channel is read once, by its post number. It is saved in prices.json (which is
+# locked), as {"channel/123": {...}}: v+at = its price and the time of its post, none = surely no price, weak = the quick
+# reader found nothing, n and w = how often the full and the quick reader started.
+PICTURES: dict[str, dict[str, Any]] = {}
+HELD: dict[str, dict[str, Any]] = {}      # a remembered price behind newer pictures; used only if nothing better is found
+PICTURE_TRIES = 3
+_picture_lock = threading.Lock()
+_picture_notes = threading.local()        # numbers seen in the picture that this thread reads, and whether a reading was cut
+
+
+def _picture_key(entity: Any, msg_id: Any) -> str:
+    return f"{str(entity).rstrip('/').split('/')[-1].lstrip('@').lower()}/{int(msg_id)}"
+
+
+def _picture(key: str) -> dict[str, Any]:
+    with _picture_lock:
+        return dict(PICTURES.get(key) or {})
+
+
+def _picture_empty(key: str) -> bool:
+    known = _picture(key)
+    return "v" not in known and bool(known.get("none") or known.get("n", 0) >= PICTURE_TRIES)
+
+
+def _picture_skip_quick(key: str) -> bool:
+    known = _picture(key)
+    return bool(known.get("weak") or known.get("w", 0) >= PICTURE_TRIES or _picture_empty(key))
+
+
+def _note_text(txt: str) -> None:
+    seen = getattr(_picture_notes, "seen", None)
+    if seen is not None:
+        for num in re.findall(r"\d[\d,.٬]*\d", _normalize_digits(txt or "")):
+            _note_number(_clean_num(num))
+
+
+def _note_number(val: float | None) -> None:
+    seen = getattr(_picture_notes, "seen", None)
+    if seen is not None and val is not None and 2500.0 <= val <= 15000.0:
+        seen.append(float(val))
+
+
+def _note_cut() -> None:
+    _picture_notes.cut = True
+
+
+def _table_21k(seen: list[float]) -> float | None:
+    """The highest 21K among the numbers that has its own 24K and 18K beside it, all three fitting each other."""
+    near = lambda want: any(abs(n / want - 1.0) <= 0.003 for n in seen)
+    return max((n for n in seen if near(n * 24 / 21) and near(n * 18 / 21)), default=None)
+
+
+def _read_and_remember(key: str, at: str | None, quick: bool, reader: Any, *args: Any, **kwargs: Any) -> Any:
+    """Runs a picture reader in this thread and remembers what it found. Works too when nobody waits for it any more."""
+    count = "w" if quick else "n"
+    with _picture_lock:
+        known = PICTURES.setdefault(key, {})
+        known[count] = known.get(count, 0) + 1
+    _picture_notes.seen, _picture_notes.cut = [], False
+    try:
+        got = reader(*args, **kwargs)
+        val = got.get("val") if isinstance(got, dict) else got
+        table = _table_21k(_picture_notes.seen)
+        with _picture_lock:
+            if val is not None:
+                if at and table is not None and abs(float(val) - table) <= 1.0:
+                    PICTURES[key] = {"v": round(float(val), 2), "at": at}
+                else:                                  # a price that is not proven: used now, read again next time
+                    known[count] = 0
+            elif table is None and not _picture_notes.cut:
+                known["weak" if quick else "none"] = True
+        return got
+    finally:
+        _picture_notes.seen = None
+
+
+def _load_pictures(previous: Any) -> None:
+    saved = previous.get("picture_memory") if isinstance(previous, dict) else None
+    with _picture_lock:
+        PICTURES.clear()
+        HELD.clear()
+        if isinstance(saved, dict):
+            PICTURES.update({str(k): dict(v) for k, v in saved.items() if isinstance(v, dict) and re.fullmatch(r"[^/]+/\d+", str(k))})
+
+
+def _saved_pictures(keep: int = 60) -> dict[str, dict[str, Any]]:
+    """The newest pictures of each channel."""
+    with _picture_lock:
+        by_channel: dict[str, list[str]] = {}
+        for key in PICTURES:
+            by_channel.setdefault(key.split("/")[0], []).append(key)
+        return {k: dict(PICTURES[k]) for keys in by_channel.values() for k in sorted(keys, key=lambda k: -int(k.split("/")[1]))[:keep]}
+
+
+def _post_state(entity: str, post: dict[str, Any]) -> tuple[list[str], dict[str, Any] | None, bool]:
+    """(keys of the post's pictures, a remembered price, all surely empty). An album has one number for each picture."""
+    first = int(str(post.get("post_id") or "0").split("/")[-1] or 0)
+    keys = [_picture_key(entity, first + i) for i in range(len(post.get("photo_urls") or []))]
+    priced = next((known for key in keys if "v" in (known := _picture(key))), None)
+    return keys, priced, all(_picture_empty(key) for key in keys)
+
+
+def _remembered_quote(cfg: Any, known: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "source": cfg.name,
+        "url": cfg.url,
+        "tg_channel": cfg.entity,
+        "karat_21": known["v"],
+        "tg_extract_origin": "remembered_picture",
+        "tg_price_side": "single_pay" if cfg.name == "mahmoud_tawfik_elsaigh_telegram" else "higher_of_pair",
+        "price_updated_at": known.get("at"),
+        "ok": True,
+        "error": None,
+    }
+
+
 def _collector_grid_ocr(img_path: Path, expected_21k: float | None = None) -> float | None:
     """Collector.py-inspired connected-component digit matcher for clean table cards."""
     try:
@@ -1370,6 +1487,7 @@ def _collector_grid_ocr(img_path: Path, expected_21k: float | None = None) -> fl
                         gap = b[0] - last[2]
                         if gap > bh * 0.55:
                             val = _clean_num(digits_txt)
+                            _note_number(val)
                             if val is not None:
                                 mapped, _ = _match_karat_to_expected(val, expected_21k, tol=GLOBAL_BAND_TOL)
                                 if mapped is not None:
@@ -1378,6 +1496,7 @@ def _collector_grid_ocr(img_path: Path, expected_21k: float | None = None) -> fl
                     digits_txt += _collector_digit(b, w)
                     last = b
                 val = _clean_num(digits_txt)
+                _note_number(val)
                 if val is not None:
                     mapped, _ = _match_karat_to_expected(val, expected_21k, tol=GLOBAL_BAND_TOL)
                     if mapped is not None:
@@ -1389,26 +1508,26 @@ def _collector_grid_ocr(img_path: Path, expected_21k: float | None = None) -> fl
         return None
 
 
-def _fetch_tg_preview_photo_urls(entity: str, limit: int = 7) -> list[str]:
-    """Fetch recent photo URLs from public t.me/s/<entity> preview (collector.py pattern)."""
+def _fetch_tg_preview_photos(entity: str, limit: int = 7) -> list[tuple[str, str, str | None]]:
+    """(key, address, time) of recent pictures on t.me/s/<entity>, newest first, without those the quick reader knows."""
     try:
         html_txt = _fetch_html(f"https://t.me/s/{entity}", timeout=10, retries=0)
-        parts = re.split(r'(?=data-post=")', html_txt)[1:]
-        urls: list[str] = []
-        for part in reversed(parts[-25:]):
-            found = re.findall(
-                r"tgme_widget_message_photo_wrap[^>]*?background-image:\s*url\('([^']+)'\)",
-                part,
-            )
-            for u in found:
-                clean_u = u.replace("&amp;", "&").strip()
-                if clean_u and clean_u not in urls:
-                    urls.append(clean_u)
-                    if len(urls) >= limit:
-                        return urls
-        return urls
+        out: list[tuple[str, str, str | None]] = []
+        for post in _parse_tg_preview_posts(html_txt)[:25]:
+            if not post.get("photo_urls"):
+                continue
+            keys, remembered, _ = _post_state(entity, post)
+            if remembered:                               # older ones cannot be better; the full reader goes on from here
+                break
+            for key, url in zip(keys, post["photo_urls"]):
+                if not _picture_skip_quick(key):
+                    out.append((key, url, post.get("dt_iso")))
+                    if len(out) >= limit:
+                        return out
+        return out
     except Exception:
         return []
+
 
 def _smart_ocr_photo(img_path: Path, expected_21k: float | None = None, channel_name: str = "") -> dict[str, Any]:
     """Lean multi-band OCR engine: fast eng pass first, eng+ara only when needed, with miss diagnostics."""
@@ -1453,9 +1572,11 @@ def _smart_ocr_photo(img_path: Path, expected_21k: float | None = None, channel_
                     try:
                         txt = pytesseract.image_to_string(proc, config=f"--psm 6 -l {lang}", timeout=OCR_TIMEOUT)
                     except Exception:
+                        _note_cut()
                         continue
                     if not txt:
                         continue
+                    _note_text(txt)
                     compact = " ".join(txt.split())
                     if not sample_snippet and compact:
                         sample_snippet = compact[:120]
@@ -1479,6 +1600,7 @@ def _smart_ocr_photo(img_path: Path, expected_21k: float | None = None, channel_
         )
         return {"text": sample_snippet, "val": None, "origin": None, "band": None}
     except Exception as exc:
+        _note_cut()
         logger.info("[%s:smart_ocr_err] %s", channel_name or "tg", _fmt_exc(exc))
         return {"text": "", "val": None, "origin": None, "band": None}
 
@@ -1937,7 +2059,11 @@ async def _fetch_telegram_channel_async(
                 recency_bonus = max(0.0, 25.0 - (idx * 0.4))
                 total_score = sig_score * 2.5 + recency_bonus
                 candidates.append((total_score, msg_id, val, origin, _extract_msg_timestamp_iso(msg)))
-            elif getattr(msg, "photo", None) is not None and len(photo_msgs) < 7:
+            elif (
+                getattr(msg, "photo", None) is not None
+                and len(photo_msgs) < 7
+                and not _picture_empty(_picture_key(cfg.entity, getattr(msg, "id", 0) or 0))
+            ):
                 photo_msgs.append((idx, msg))
 
         # Second pass on text messages with loose fallback so channels don't get stuck on OCR
@@ -1987,8 +2113,8 @@ async def _fetch_telegram_channel_async(
             }
 
         if cfg.name in ("omar_reda_telegram", "younan_telegram", "mahmoud_tawfik_elsaigh_telegram"):
-            preview_urls = await asyncio.to_thread(_fetch_tg_preview_photo_urls, cfg.entity, 5)
-            for p_idx, p_url in enumerate(preview_urls[:3]):
+            preview_pics = await asyncio.to_thread(_fetch_tg_preview_photos, cfg.entity, 5)
+            for p_idx, (p_key, p_url, p_at) in enumerate(preview_pics[:3]):
                 try:
                     req = urllib.request.Request(p_url, headers={"User-Agent": "Mozilla/5.0"})
                     with urllib.request.urlopen(req, timeout=5) as resp:
@@ -1997,7 +2123,9 @@ async def _fetch_telegram_channel_async(
                     tmp_p.parent.mkdir(parents=True, exist_ok=True)
                     tmp_p.write_bytes(raw_img)
                     try:
-                        grid_val = await asyncio.to_thread(_collector_grid_ocr, tmp_p, expected_21k)
+                        grid_val = await asyncio.to_thread(
+                            _read_and_remember, p_key, p_at, True, _collector_grid_ocr, tmp_p, expected_21k,
+                        )
                         if grid_val is not None:
                             logger.info("[%s:preview_grid] extracted 21K = %.2f (idx=%d)", cfg.name, grid_val, p_idx)
                             return {
@@ -2007,6 +2135,7 @@ async def _fetch_telegram_channel_async(
                                 "karat_21": grid_val,
                                 "tg_extract_origin": "collector_preview_grid",
                                 "tg_price_side": "higher_of_pair",
+                                "price_updated_at": p_at,
                                 "ok": True,
                                 "error": None,
                             }
@@ -2026,6 +2155,11 @@ async def _fetch_telegram_channel_async(
                     break
                 downloaded_path: Path | None = None
                 msg_id = int(getattr(msg, "id", 0) or 0)
+                pic_key = _picture_key(cfg.entity, msg_id)
+                remembered = _picture(pic_key)
+                if "v" in remembered:
+                    logger.info("[%s:remembered] 21K = %.2f (msg_id=%d)", cfg.name, remembered["v"], msg_id)
+                    return _remembered_quote(cfg, remembered)
                 try:
                     downloaded = await asyncio.wait_for(
                         client.download_media(msg, file=str(cfg.photo_shot_path)),
@@ -2035,7 +2169,10 @@ async def _fetch_telegram_channel_async(
                         downloaded_path = Path(downloaded)
                         rem = max(1.0, min(10.0, ocr_deadline - time.monotonic()))
                         ocr_res = await asyncio.wait_for(
-                            asyncio.to_thread(_smart_ocr_photo, downloaded_path, expected_21k, cfg.name),
+                            asyncio.to_thread(
+                                _read_and_remember, pic_key, _extract_msg_timestamp_iso(msg), False,
+                                _smart_ocr_photo, downloaded_path, expected_21k, cfg.name,
+                            ),
                             timeout=rem,
                         )
                         val = ocr_res.get("val")
@@ -2170,9 +2307,11 @@ def _extract_table_21k_from_image_bytes(
                     try:
                         txt = pytesseract.image_to_string(proc, config=f"--psm 6 -l {lang}", timeout=3)
                     except Exception:
+                        _note_cut()
                         continue
                     if not txt:
                         continue
+                    _note_text(txt)
                     norm = _normalize_digits(txt)
                     k_map: dict[int, float] = {}
                     for kar_s, num_s in re.findall(
@@ -2317,13 +2456,34 @@ def _fetch_telegram_public_preview(
     # 2. Picture posts pass (fast cap: max 2 photos, 1 URL each, no double OCR)
     photo_posts_sorted = sorted(photo_posts, key=lambda p: (0 if len(p.get("text") or "") < 60 else 1))
     single_side = cfg.name == "mahmoud_tawfik_elsaigh_telegram"
-    for p_idx, p in enumerate(photo_posts_sorted[:2]):
+    new_pictures, unsure = 0, False      # unsure: a newer picture may still hold a price that only the full reader finds
+    for p_idx, p in enumerate(photo_posts_sorted):
+        keys, remembered, empty = _post_state(cfg.entity, p)
+        if remembered:
+            quote = dict(_remembered_quote(cfg, remembered), preview_diag=diag)
+            if unsure:
+                HELD[cfg.name] = quote
+                break
+            diag["reason"] = f"remembered:idx={p_idx}"
+            logger.info("[%s:remembered] 21K = %.2f (idx=%d)", cfg.name, remembered["v"], p_idx)
+            return quote
+        if empty:
+            continue
+        unsure = True
+        if _picture_skip_quick(keys[0]):
+            continue
+        new_pictures += 1
+        if new_pictures > 2:
+            break
         for u in (p.get("photo_urls") or [])[:1]:
             try:
                 req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
                 with urllib.request.urlopen(req, timeout=5) as resp:
                     raw_img = resp.read(2_500_000)
-                val = _extract_table_21k_from_image_bytes(raw_img, expected_21k=expected_21k, single_side=single_side)
+                val = _read_and_remember(
+                    keys[0], p.get("dt_iso"), True,
+                    _extract_table_21k_from_image_bytes, raw_img, expected_21k=expected_21k, single_side=single_side,
+                )
                 if val is not None and cfg.name == "selema_gold_telegram":
                     post_pair = [
                         m for n in _extract_pair_nums(_normalize_digits(p.get("text") or ""))
@@ -2332,6 +2492,8 @@ def _fetch_telegram_public_preview(
                     ]
                     if post_pair and max(post_pair) > val:
                         val = max(post_pair)
+                        with _picture_lock:              # its caption corrects the picture: not remembered
+                            PICTURES.pop(keys[0], None)
                 if val is not None:
                     diag["reason"] = f"pic_hit:idx={p_idx}"
                     logger.info("[%s:preview_pic] extracted 21K = %.2f (idx=%d)", cfg.name, val, p_idx)
@@ -2807,6 +2969,7 @@ def _get_fresh_cache_anchor(
 async def main(output_path: str | Path | None = None) -> None:
     target_path = Path(output_path) if output_path is not None else OUTPUT_PATH
     previous = _load_previous_prices(target_path)
+    _load_pictures(previous)
 
     global_ref = await asyncio.to_thread(_fetch_global_expected_21k)
     expected_21k: float | None = global_ref.get("expected_21k") if global_ref.get("ok") else None
@@ -2840,7 +3003,10 @@ async def main(output_path: str | Path | None = None) -> None:
         ]
 
     if isinstance(tg_res, list):
-        tg_quotes = tg_res
+        tg_quotes = [
+            HELD[q["source"]] if isinstance(q, dict) and not q.get("ok") and q.get("source") in HELD else q
+            for q in tg_res
+        ]
     else:
         err = str(tg_res)
         tg_quotes = [
@@ -3076,6 +3242,7 @@ async def main(output_path: str | Path | None = None) -> None:
         "prices": prices,
         "freshness_table": freshness_table,
         "debug_quotes": quotes,
+        "picture_memory": _saved_pictures(),
     }
 
     target_path.write_text(
