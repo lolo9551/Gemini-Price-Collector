@@ -289,6 +289,16 @@ def _fetch_global_expected_21k() -> dict[str, Any]:
                 errors.append("xaus_miss")
 
     if spot_usd_oz is None:
+        # Free XAU spot (gold-api.com), used when the ones above do not answer
+        data = _fetch_json("https://api.gold-api.com/price/XAU", timeout=5)
+        raw_spot = data.get("price") if isinstance(data, dict) else None
+        if isinstance(raw_spot, (int, float)) and 1000.0 <= float(raw_spot) <= 15000.0:
+            spot_usd_oz = float(raw_spot)
+            spot_src = "gold_api_com"
+        else:
+            errors.append("gold_api_com_miss")
+
+    if spot_usd_oz is None:
         # Secondary Stooq CSV fallback
         try:
             req = urllib.request.Request(
@@ -817,10 +827,29 @@ def fetch_golden_circle(expected_21k: float | None = None) -> dict[str, Any]:
         return {"source": "golden_circle", "url": GOLDEN_CIRCLE_URL, "karat_21": None, "ok": False, "error": err_txt}
 
 
+def _extract_edahab_21k(html: str) -> float | None:
+    """What you pay for 21K, from its price table: the higher side, whether or not the world price is known."""
+    text = re.sub(r"[أإآ]", "ا", " ".join(_normalize_digits(_strip_tags(html or "")).split()))
+    start = text.find("اسعار الذهب اليوم بالجنيه المصري")        # the table, not the moving figures above it
+    if start < 0:
+        return None
+    num = r"(\d{1,2},?\d{3}(?:\.\d+)?)"
+    rows: dict[int, tuple[float, float]] = {}
+    for karat in (24, 21):
+        m = re.search(rf"عيار {karat}\b(?:(?!عيار).){{0,60}}?{num}(?:(?!عيار)\D){{1,25}}{num}", text[start:])
+        if m:
+            rows[karat] = tuple(float(x.replace(",", "")) for x in m.groups())
+    return _checked_21k(rows) if 24 in rows else None
+
+
 def fetch_edahab(expected_21k: float | None = None) -> dict[str, Any]:
     try:
         html, hdrs = _fetch_html_with_meta(EDAHAB_URL, timeout=15, retries=1)
-        val = _extract_goldbullion_21k_from_html(html, expected_21k=expected_21k)
+        val = _extract_edahab_21k(html)
+        if val is not None:
+            logger.info("[edahab] read from its price table")
+        else:                                    # the page changed: the older way
+            val = _extract_goldbullion_21k_from_html(html, expected_21k=expected_21k)
         if val is None:
             text = _strip_tags(html)
             val = _extract_21k_from_text(text, expected_21k=expected_21k, allow_loose_fallback=True)
@@ -962,7 +991,15 @@ def _extract_dahabzaman_21k(html: str) -> float | None:
             buy, sell = (float(x.replace(",", "")) for x in m.groups())
             if 0 <= buy - sell <= buy * 0.03:
                 return round(buy, 2)
-    return None
+    # Since 23 Dec 2026 the table writes each price digit by digit: 21K gold 1 g 5 , 6 7 0 . 0 0 5 , 6 1 5 . 0 0
+    digits = r"(\d(?: ?,? ?\d)*? ?\. ?\d ?\d)(?!\d)"
+    rows: dict[int, tuple[float, float]] = {}
+    for karat in (24, 21, 18):
+        m = re.search(rf"\b{karat}K gold 1 g {digits} {digits}", text)
+        if m:
+            buy, sell = (float(re.sub(r"[ ,]", "", x)) for x in m.groups())
+            rows[karat] = (buy, sell)
+    return _checked_21k(rows) if 24 in rows else None
 
 
 def fetch_dahabzaman(expected_21k: float | None = None) -> dict[str, Any]:
