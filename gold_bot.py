@@ -1200,7 +1200,33 @@ def _why_no_price(title: str, text: str) -> str:
     return "21k_not_found"
 
 
+def _fetch_msagold_table() -> dict[str, Any] | None:
+    """First method, the same as the gold-test bot: its price page, under our own name, 21K only if 24K and 18K fit it."""
+    import page_reader
+
+    url = "https://msagold.com/gold-price-today.html"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "433/1.0", "Accept-Language": "ar,en;q=0.5"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            page = resp.read(4_000_000).decode("utf-8", "replace")
+        got = page_reader.read_site(page_reader.to_text(page))
+        if got.get("gold"):
+            ts = got["at"].isoformat() if got.get("at") else None
+            logger.info("[msagold:table] extracted 21K = %.2f (page time %s)", got["gold"]["pay"], ts)
+            return {"source": "msagold", "url": url, "karat_21": float(got["gold"]["pay"]), "price_updated_at": ts, "ok": True, "error": None}
+        title = re.search(r"(?is)<title>(.*?)</title>", page)
+        why = _why_no_price(title.group(1) if title else "", _strip_tags(page))
+        logger.info("[msagold:table] no price: %s", why)
+        return {"source": "msagold", "url": url, "karat_21": None, "ok": False, "error": why} if why == "robot_check" else None
+    except Exception as exc:
+        logger.info("[msagold:table] %s", _fmt_exc(exc))
+        return None
+
+
 def fetch_msagold(expected_21k: float | None = None) -> dict[str, Any]:
+    first = _fetch_msagold_table()
+    if first is not None:                    # a price, or its check for robots: that is the shop's answer to this machine
+        return first
     try:
         html, hdrs = _fetch_html_with_meta(MSAGOLD_URL)
         text = _strip_tags(html)
@@ -1935,7 +1961,28 @@ async def _fetch_gold_era_async(expected_21k: float | None = None) -> dict[str, 
                 pass
 
 
-async def _fetch_web_sources_isolated(expected_21k: float | None = None) -> list[dict[str, Any]]:
+# GitHub gives every run another machine. Some of them are not served by these two shops, whatever the way of reading.
+# Then the last price that was really read stands in, with its own time, for this long.
+HOLD_LAST_PRICE = {"msagold": 3.0, "gold_era": 3.0}            # hours
+
+
+def _last_real_price(source: str, previous: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The price of this shop from the run before, if it was really read less than HOLD_LAST_PRICE hours ago."""
+    if source not in HOLD_LAST_PRICE or not isinstance(previous, dict):
+        return None
+    for q in previous.get("debug_quotes") or []:
+        if isinstance(q, dict) and q.get("source") == source and q.get("ok") and isinstance(q.get("karat_21"), (int, float)):
+            read = _parse_iso_utc(q.get("held_since") or previous.get("updated_at"))
+            if read is None or not 0 <= (datetime.now(timezone.utc) - read).total_seconds() <= HOLD_LAST_PRICE[source] * 3600:
+                return None
+            return {
+                "source": source, "url": q.get("url"), "karat_21": float(q["karat_21"]), "price_updated_at": q.get("price_updated_at"),
+                "held_since": read.isoformat(), "tg_extract_origin": "last_real_price", "ok": True, "error": None,
+            }
+    return None
+
+
+async def _fetch_web_sources_isolated(expected_21k: float | None = None, previous: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     async def _safe_bullion() -> dict[str, Any]:
         # Timed runs leave Gold Bullion out: its terms ask for permission before a bot collects its data.
         if "goldbullioneg" in os.getenv("SKIP_SOURCES", "").replace(" ", "").split(","):
@@ -1963,6 +2010,8 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None) -> list
             got = await asyncio.to_thread(_fetch_gold_era_chrome)
             if got:
                 return got
+            if _last_real_price("gold_era", previous):   # 40 more seconds never helped on such a machine
+                return {"source": "gold_era", "url": GOLD_ERA_URL, "karat_21": None, "ok": False, "error": "still_loading"}
             return await asyncio.wait_for(_fetch_gold_era_async(expected_21k), timeout=75)
         except Exception as exc:
             err_txt = _fmt_exc(exc)
@@ -3172,7 +3221,7 @@ async def main(output_path: str | Path | None = None) -> None:
     global_ref = await asyncio.to_thread(_fetch_global_expected_21k)
     expected_21k: float | None = global_ref.get("expected_21k") if global_ref.get("ok") else None
 
-    web_task = asyncio.create_task(_fetch_web_sources_isolated(expected_21k=expected_21k))
+    web_task = asyncio.create_task(_fetch_web_sources_isolated(expected_21k=expected_21k, previous=previous))
     tg_task = asyncio.create_task(_fetch_telegram_sources_async(expected_21k=expected_21k))
     web_res, tg_res = await asyncio.gather(
         web_task,
@@ -3199,6 +3248,13 @@ async def main(output_path: str | Path | None = None) -> None:
             {"source": "dahabmasr", "url": DAHABMASR_URL, "karat_21": None, "ok": False, "error": err},
             {"source": "goldady", "url": GOLDADY_URL, "karat_21": None, "ok": False, "error": err},
         ]
+
+    for i, q in enumerate(web_quotes):
+        if isinstance(q, dict) and not q.get("ok"):
+            last = _last_real_price(str(q.get("source")), previous)
+            if last:
+                logger.info("[%s] not served now (%s): its last price stands in, read at %s", last["source"], q.get("error"), last["held_since"])
+                web_quotes[i] = last
 
     if isinstance(tg_res, list):
         tg_quotes = [
