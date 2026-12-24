@@ -144,6 +144,8 @@ TELEGRAM_SOURCES: tuple[TelegramSourceConfig, ...] = (
 
 # Big channels with many other posts: only their price posts are read, by _fetch_price_posts_only, never by the general readers.
 # Sahm Misr posts up to once a minute, so its page is asked only for posts with "عيار 21".
+# Shops whose price pictures are read first by table_reader.py, the reader of the gold-test bot. The older ways are the backup.
+PICTURE_TABLES = ("omar_reda_telegram",)
 PRICE_POSTS_ONLY = {
     "goldprices10_telegram": "https://t.me/s/goldprices10",
     "sahmmisr_telegram": "https://t.me/s/sahmmisr?q=%D8%B9%D9%8A%D8%A7%D8%B1%2021",
@@ -2660,6 +2662,40 @@ def _fetch_price_posts_only(cfg: TelegramSourceConfig) -> dict[str, Any]:
     return quote
 
 
+def _fetch_picture_table(cfg: TelegramSourceConfig) -> dict[str, Any] | None:
+    """The newest picture with a price table whose 24K, 21K and 18K fit each other. Each picture is read once."""
+    import table_reader
+
+    html_txt, _ = _fetch_html_with_meta(f"https://t.me/s/{cfg.entity}", timeout=8, retries=0)
+    oldest = datetime.now(timezone.utc) - timedelta(hours=MAX_QUOTE_AGE_HOURS_BY_SOURCE[cfg.name])
+    opened = 0
+    for post in _parse_tg_preview_posts(html_txt):
+        if post["dt"] < oldest:
+            break
+        if not post["photo_urls"] or len(" ".join(str(post["text"] or "").split())) >= 40:   # a price picture has few words
+            continue
+        key = _picture_key(f"table_{cfg.entity}", str(post["post_id"]).split("/")[-1])        # its own memory
+        if "v" not in _picture(key) and not _picture_empty(key):
+            if opened >= 6:
+                break
+            opened += 1
+            pay = None
+            for url in post["photo_urls"][:2]:
+                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    pay = (table_reader.picture_prices(resp.read(4_000_000)).get("gold") or {}).get("pay")
+                if pay is not None:
+                    break
+            with _picture_lock:
+                PICTURES[key] = {"none": True} if pay is None else {"v": round(float(pay), 2), "at": post["dt_iso"]}
+        known = _picture(key)
+        if "v" in known:
+            logger.info("[%s:picture_table] 21K = %.2f (post %s)", cfg.name, known["v"], post["post_id"])
+            return {**_remembered_quote(cfg, known), "tg_extract_origin": "picture_table"}
+    logger.info("[%s:picture_table] no price table (%d new pictures opened)", cfg.name, opened)
+    return None
+
+
 async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> list[dict[str, Any]]:
     api_id_raw = (os.getenv("TG_API_ID") or "").strip()
     api_hash = (os.getenv("TG_API_HASH") or "").strip()
@@ -2678,6 +2714,13 @@ async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> li
                 return cfg.name, await asyncio.wait_for(asyncio.to_thread(_fetch_price_posts_only, cfg), timeout=20)
             except Exception as exc:
                 return cfg.name, {"_preview_diag": {"reason": f"price_posts_err:{_fmt_exc(exc)}"}}
+        if cfg.name in PICTURE_TABLES:
+            try:
+                res = await asyncio.wait_for(asyncio.to_thread(_fetch_picture_table, cfg), timeout=20)
+                if res:
+                    return cfg.name, res
+            except Exception as exc:
+                logger.warning("[%s:picture_table] %s", cfg.name, _fmt_exc(exc))
         try:
             res = await asyncio.wait_for(
                 asyncio.to_thread(_fetch_telegram_public_preview, cfg, expected_21k),
