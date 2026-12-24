@@ -1741,7 +1741,7 @@ def _fetch_gold_era_chrome() -> dict[str, Any] | None:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
             done = subprocess.run(
                 [chrome, "--headless=new", "--disable-gpu", "--no-sandbox", "--disable-dev-shm-usage",
-                 f"--user-data-dir={profile}", "--user-agent=GramGinehPriceTest/1.0 (reads public price pages twice an hour)",
+                 f"--user-data-dir={profile}", "--user-agent=433/1.0",
                  "--lang=ar", "--blink-settings=imagesEnabled=false", "--virtual-time-budget=12000",
                  "--timeout=20000", "--dump-dom", GOLD_ERA_URL],
                 capture_output=True, timeout=40,
