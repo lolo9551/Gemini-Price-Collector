@@ -128,7 +128,26 @@ TELEGRAM_SOURCES: tuple[TelegramSourceConfig, ...] = (
         photo_shot_path=Path("/tmp/elmanahri_tg.jpg"),
         preview_shot_path=Path("/tmp/elmanahri_preview.png"),
     ),
+    TelegramSourceConfig(
+        name="goldprices10_telegram",
+        entity="goldprices10",
+        photo_shot_path=Path("/tmp/goldprices10_tg.jpg"),
+        preview_shot_path=Path("/tmp/goldprices10_preview.png"),
+    ),
+    TelegramSourceConfig(
+        name="sahmmisr_telegram",
+        entity="sahmmisr",
+        photo_shot_path=Path("/tmp/sahmmisr_tg.jpg"),
+        preview_shot_path=Path("/tmp/sahmmisr_preview.png"),
+    ),
 )
+
+# Big channels with many other posts: only their price posts are read, by _fetch_price_posts_only, never by the general readers.
+# Sahm Misr posts up to once a minute, so its page is asked only for posts with "عيار 21".
+PRICE_POSTS_ONLY = {
+    "goldprices10_telegram": "https://t.me/s/goldprices10",
+    "sahmmisr_telegram": "https://t.me/s/sahmmisr?q=%D8%B9%D9%8A%D8%A7%D8%B1%2021",
+}
 
 DEFAULT_OUTPUT_PATH = Path("prices.json")
 OUTPUT_PATH = DEFAULT_OUTPUT_PATH
@@ -164,6 +183,8 @@ MAX_QUOTE_AGE_HOURS_BY_SOURCE: dict[str, float] = {
     "dahabmasr": 12.0,
     "goldady": 12.0,
     "elmanahri_telegram": 24.0,
+    "goldprices10_telegram": 24.0,
+    "sahmmisr_telegram": 24.0,
 }
 FRESHNESS_HALF_LIFE_HOURS = 6.0
 MIN_FRESHNESS_WEIGHT = 0.25
@@ -2515,6 +2536,93 @@ def _fetch_telegram_public_preview(
     diag["reason"] = "no_text_posts" if not text_posts else "no_match_strict_and_pic"
     logger.info("[%s:preview_diag] %s", cfg.name, diag)
     return {"_preview_diag": diag}
+
+
+def _price_post_21k(name: str, text: str) -> float | None:
+    """What you pay for 21K, only from the price lists of goldprices10 and Sahm Misr. Their 24K and 18K must fit to 2 EGP."""
+    txt = re.sub(r"[أإآ]", "ا", _normalize_digits(text or "").replace("\u0640", ""))
+    txt = " ".join(re.sub(r"[\u064b-\u0652\u200e\u200f]", "", txt).split())
+    num = r"(\d,?\d{3}(?:\.\d+)?)"
+    if name == "goldprices10_telegram":      # اسعار الذهب الان بيع / شراء ... سعر الجرام عيار 21 5630 / 5650
+        if not re.match(r"\W*اسعار الذهب الان", txt):
+            return None
+        found = re.findall(r"عيار (18|21|24)\D{1,6}" + num + " ?/ ?" + num, txt)
+    else:                                    # 🥇 جدول اسعار الذهب في مصر — ... عيار 24: 6,463 جنيها
+        if not re.match(r"\W*جدول اسعار الذهب في مصر", txt):
+            return None
+        found = re.findall(r"عيار (18|21|24) ?: ?" + num + " ?جني", txt)
+    rows = {int(k): sorted(float(v.replace(",", "")) for v in vals) for k, *vals in found}
+    if len(rows) != 3 or rows[21][-1] / rows[21][0] - 1 > 0.03:
+        return None
+    fits = all(abs(b * k / 21 - v) <= 2 for k in (24, 18) for b, v in zip(rows[21], rows[k]))
+    return rows[21][-1] if fits else None
+
+
+def _is_gold2today_card(raw: bytes) -> bool:
+    """The price card in Sahm Misr's posts: two columns of light brown boxes, at the same places every time."""
+    img = Image.open(io.BytesIO(raw)).convert("RGB")
+    if not 0.75 < img.width / img.height < 0.85:
+        return False
+    spots = [img.getpixel((round(x * img.width), round(y * img.height))) for x in (0.33, 0.515) for y in (0.268, 0.326, 0.388, 0.449)]
+    return sum(190 < r < 250 and 150 < g < 225 and 90 < b < 185 and r > g > b for r, g, b in spots) >= 7
+
+
+def _gold2today_card_21k(raw: bytes) -> float | None:
+    """What you pay for 21K on that card, if its own 24K and 18K fit to 2 EGP."""
+    path = Path(tempfile.gettempdir()) / f"sahmmisr_card_{os.getpid()}_{threading.get_ident()}.jpg"
+    _picture_notes.seen = []
+    try:
+        path.write_bytes(raw)
+        _collector_grid_ocr(path)
+        seen = _picture_notes.seen
+        near = lambda want: any(abs(n - want) <= 2 for n in seen)
+        return max((n for n in seen if near(n * 24 / 21) and near(n * 18 / 21)), default=None)
+    finally:
+        _picture_notes.seen = None
+        _safe_unlink(path)
+
+
+def _fetch_price_posts_only(cfg: TelegramSourceConfig) -> dict[str, Any]:
+    """The newest price post of a PRICE_POSTS_ONLY channel; every other post is skipped. Each picture is opened once."""
+    quote = {"source": cfg.name, "url": cfg.url, "tg_channel": cfg.entity, "karat_21": None, "ok": False, "error": "no_price_post"}
+    html_txt, _ = _fetch_html_with_meta(PRICE_POSTS_ONLY[cfg.name], timeout=8, retries=0)
+    oldest = datetime.now(timezone.utc) - timedelta(hours=MAX_QUOTE_AGE_HOURS_BY_SOURCE[cfg.name])
+    opened = 0
+    for post in _parse_tg_preview_posts(html_txt):
+        if post["dt"] < oldest:
+            break
+        val, origin = _price_post_21k(cfg.name, post["text"]), "price_post_text"
+        if val is None and cfg.name == "sahmmisr_telegram" and post["photo_urls"]:
+            origin = "price_post_card"
+            key = _picture_key(cfg.entity, str(post["post_id"]).split("/")[-1])
+            if "v" not in _picture(key) and not _picture_empty(key):
+                if opened >= 12:
+                    break
+                opened += 1
+                try:
+                    req = urllib.request.Request(post["photo_urls"][0], headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        raw = resp.read(2_500_000)
+                    card = _is_gold2today_card(raw)
+                    read = _gold2today_card_21k(raw) if card else None
+                except Exception:                    # not loaded: tried again next time
+                    break
+                with _picture_lock:
+                    if read is not None:
+                        PICTURES[key] = {"v": read, "at": post["dt_iso"]}
+                    elif card:
+                        PICTURES[key] = {"n": PICTURES.get(key, {}).get("n", 0) + 1}
+                    else:
+                        PICTURES[key] = {"none": True}
+            val = _picture(key).get("v")
+        if val is not None:
+            logger.info("[%s:%s] 21K = %.2f (post %s)", cfg.name, origin, val, post["post_id"])
+            return {**quote, "karat_21": val, "tg_extract_origin": origin, "tg_price_side": "higher_of_pair",
+                    "price_updated_at": post["dt_iso"], "ok": True, "error": None}
+    logger.info("[%s] no price post (%d new pictures opened)", cfg.name, opened)
+    return quote
+
+
 async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> list[dict[str, Any]]:
     api_id_raw = (os.getenv("TG_API_ID") or "").strip()
     api_hash = (os.getenv("TG_API_HASH") or "").strip()
@@ -2528,6 +2636,11 @@ async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> li
     async def _try_public(cfg: TelegramSourceConfig) -> tuple[str, dict[str, Any] | None]:
         if cfg.name == "elamana_telegram":
             return cfg.name, {"_preview_diag": {"reason": "skipped_private_group"}}
+        if cfg.name in PRICE_POSTS_ONLY:
+            try:
+                return cfg.name, await asyncio.wait_for(asyncio.to_thread(_fetch_price_posts_only, cfg), timeout=20)
+            except Exception as exc:
+                return cfg.name, {"_preview_diag": {"reason": f"price_posts_err:{_fmt_exc(exc)}"}}
         try:
             res = await asyncio.wait_for(
                 asyncio.to_thread(_fetch_telegram_public_preview, cfg, expected_21k),
@@ -2549,7 +2662,12 @@ async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> li
         found = pub_map.get(cfg.name)
         if isinstance(found, dict) and isinstance(found.get("_preview_diag"), dict):
             preview_diags[cfg.name] = found["_preview_diag"]
-        if found and found.get("ok"):
+        if cfg.name in PRICE_POSTS_ONLY:                 # never the general reader: it would take other posts too
+            public_results[cfg.name] = found if found and found.get("source") else {
+                "source": cfg.name, "url": cfg.url, "tg_channel": cfg.entity, "karat_21": None, "ok": False,
+                "error": preview_diags.get(cfg.name, {}).get("reason") or "no_price_post",
+            }
+        elif found and found.get("ok"):
             public_results[cfg.name] = found
         else:
             fallback_cfgs.append(cfg)
