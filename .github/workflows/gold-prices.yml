@@ -71,11 +71,14 @@ jobs:
           python gold_bot.py --check
           python lock.py open prices.json
           result=0
-          env -u PRICE_PASSWORD python - > /tmp/run.log 2>&1 <<'EOF' || result=$?
+          : > /tmp/run.log
+          env -u PRICE_PASSWORD python - >> /tmp/run.log 2>&1 <<'EOF' &
           from gold_bot import run_bot
           run_bot(output_path="prices.json")
           EOF
-          python lock.py hide /tmp/run.log
+          bot=$!
+          tail -n +1 -f --pid=$bot /tmp/run.log | python lock.py hide -   # live, so a stopped run keeps its log
+          wait $bot || result=$?
           [ "$result" = 0 ] || exit "$result"
           python lock.py close prices.json
 

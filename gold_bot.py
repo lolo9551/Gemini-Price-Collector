@@ -174,6 +174,8 @@ logging.basicConfig(
 )
 logger = logging.getLogger("gold_bot")
 
+OCR_TIMEOUT = 5  # seconds for one image reading; after that Tesseract is really stopped, not only left behind
+
 
 def _fmt_exc(exc: BaseException) -> str:
     msg = str(exc).strip()
@@ -1449,7 +1451,7 @@ def _smart_ocr_photo(img_path: Path, expected_21k: float | None = None, channel_
                 proc = _prepare_ocr_variant(crop, mode)
                 for lang in ("eng", "eng+ara"):
                     try:
-                        txt = pytesseract.image_to_string(proc, config=f"--psm 6 -l {lang}")
+                        txt = pytesseract.image_to_string(proc, config=f"--psm 6 -l {lang}", timeout=OCR_TIMEOUT)
                     except Exception:
                         continue
                     if not txt:
@@ -1493,7 +1495,7 @@ def _ocr_karat_mid_crop_fast(img_path: Path, expected_21k: float | None = None) 
         if max(cw, ch) < 1400:
             img = img.resize((cw * 2, ch * 2), Image.Resampling.LANCZOS)
         img = ImageEnhance.Contrast(ImageOps.autocontrast(img)).enhance(1.6)
-        return pytesseract.image_to_string(img, config="--psm 6 -l eng")
+        return pytesseract.image_to_string(img, config="--psm 6 -l eng", timeout=OCR_TIMEOUT)
     except Exception:
         return ""
 
@@ -1508,7 +1510,7 @@ def _ocr_karat_crop_fast(img_path: Path, expected_21k: float | None = None) -> s
         if max(cw, ch) < 1400:
             img = img.resize((cw * 2, ch * 2), Image.Resampling.LANCZOS)
         img = ImageEnhance.Contrast(ImageOps.autocontrast(img)).enhance(1.6)
-        txt = pytesseract.image_to_string(img, config="--psm 6 -l eng")
+        txt = pytesseract.image_to_string(img, config="--psm 6 -l eng", timeout=OCR_TIMEOUT)
         if _extract_21k_from_text(txt, expected_21k=expected_21k, allow_loose_fallback=True) is not None:
             return txt
         return txt
@@ -1525,7 +1527,7 @@ def _ocr_table_fast(img_path: Path, expected_21k: float | None = None) -> str:
 
         for lang in ("eng+ara", "eng"):
             try:
-                txt = pytesseract.image_to_string(img, config=f"--psm 6 -l {lang}")
+                txt = pytesseract.image_to_string(img, config=f"--psm 6 -l {lang}", timeout=OCR_TIMEOUT)
                 if _extract_21k_from_text(txt, expected_21k=expected_21k) is not None:
                     return txt
             except Exception:
@@ -3095,9 +3097,12 @@ async def main(output_path: str | Path | None = None) -> None:
 def run_bot(output_path: str | Path = "prices.json") -> None:
     global OUTPUT_PATH
     OUTPUT_PATH = Path(output_path)
-    asyncio.run(main(OUTPUT_PATH))
-    sys.stdout.flush()
-    sys.stderr.flush()
+    asyncio.run(_run_and_exit(OUTPUT_PATH))
+
+
+async def _run_and_exit(output_path: Path) -> None:
+    """Leaves as soon as the prices are saved: asyncio.run() would first wait for image readings that were given up."""
+    await main(output_path)
     if os.getenv("GOLD_BOT_FORCE_EXIT", "1") == "1":
         logger.info("Exiting via os._exit(0)")
         sys.stdout.flush()

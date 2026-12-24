@@ -2,14 +2,14 @@
 
 python lock.py open  prices.json   before the bot runs: makes the file readable again
 python lock.py close prices.json   after the bot ran: locks it
-python lock.py hide  run.log       prints the bot's log without its numbers (the logs of a public repository are public)
+python lock.py hide  -             prints the bot's log, line by line as it comes in, without its numbers (the logs of a public repository are public)
 
 The password is the repository secret PRICE_PASSWORD (Settings > Secrets and variables > Actions). Without it the file
 stays as it is, but a file that is already locked is never replaced by an open one.
 AES-256 (openssl) with a key made by PBKDF2, and HMAC-SHA256 to notice a wrong password or a changed file.
 index.html opens the same format in the browser.
 """
-import base64, hashlib, hmac, json, os, re, subprocess, sys
+import base64, hashlib, hmac, io, json, os, re, subprocess, sys
 
 ROUNDS = 600000
 SHORTEST = 16
@@ -66,6 +66,10 @@ def hide(text):
 
 
 def main(do, path):
+    if do == "hide" and path == "-":
+        for line in io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="replace"):
+            print(hide(line), end="", flush=True)
+        return
     with open(path, encoding="utf-8", errors="replace") as f:
         text = f.read()
     if do == "hide":
