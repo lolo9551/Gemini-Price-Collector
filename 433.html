@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<title>433 price bot</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src https://api.github.com; img-src data:; base-uri 'none'; form-action 'none'">
+<!-- This page holds no prices and no key. It reads them from the private repository with a read-only key that stays in this browser. -->
+<style>
+:root{--bg:#14263F;--card:#1F3A5F;--deep:#0F1D31;--line:#34496A;--key:#34496A;--ink:#fff;--soft:#B9C6D8;--gold:#F0C869;--on:#14263F;--up:#7FD6A0;--down:#FF9C90;color-scheme:dark}
+[data-theme=light]{--bg:#F4F5F7;--card:#fff;--deep:#E7EAEF;--line:#D9DDE4;--key:#E7EAEF;--ink:#0B4A54;--soft:#555E6E;--gold:#1E5AA8;--on:#fff;--up:#15703A;--down:#B3261E;color-scheme:light}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,Roboto,"Segoe UI",Tahoma,sans-serif;font-variant-numeric:tabular-nums}
+.wrap{max-width:860px;margin:0 auto;padding:14px 16px 48px}
+button,input{font:inherit;color:inherit}button{border:0;cursor:pointer;background:var(--key);border-radius:12px;min-height:44px;padding:0 14px;font-weight:600}
+:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+header{display:flex;align-items:center;gap:8px;margin-bottom:16px}header>div{flex:1}h1{font-size:22px;margin:0}#when{color:var(--soft);font-size:14px;margin:2px 0 0}header button{width:44px;padding:0;flex:none}
+.card{background:var(--card);border-radius:18px;padding:18px;margin-bottom:14px}
+h2{font-size:16px;margin:0}.sub{color:var(--soft);font-size:14px;margin:0}
+.big{display:flex;flex-wrap:wrap;align-items:flex-end;gap:6px 28px;margin:12px 0 4px}.big small,.other small{display:block;color:var(--soft);font-size:13px}.big b{font-size:clamp(38px,11vw,54px);line-height:1.1;color:var(--gold)}.big .sell b{font-size:clamp(26px,7vw,34px);color:var(--ink)}
+.up{color:var(--up)}.down{color:var(--down)}
+.other{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}.other b{display:block;font-size:18px;color:var(--gold)}.other span{color:var(--soft);font-size:15px}
+.ref{display:flex;flex-wrap:wrap;gap:4px 22px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line);font-size:14px;color:var(--soft)}.ref b{color:var(--ink);font-weight:600}
+.head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 12px}
+.seg{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:14px 0 6px}.seg button[aria-pressed=true]{background:var(--gold);color:var(--on)}
+table{width:100%;border-collapse:collapse}th{padding:0}th button{background:none;min-height:40px;padding:0;color:var(--soft);font-size:13px;font-weight:600;width:100%;text-align:end}th:first-child button{text-align:start}th[aria-sort] button{color:var(--ink)}
+td{border-top:1px solid var(--line);padding:10px 0;text-align:end;vertical-align:top;white-space:nowrap}td:first-child{position:relative;text-align:start;white-space:normal;padding-inline:15px 4px}td+td{padding-inline-start:12px}
+td b{font-weight:600}td a{color:inherit;text-decoration:none}td small{display:block;font-size:13px;color:var(--soft);line-height:1.35}
+td.p{font-weight:700;color:var(--gold)}td.d{color:var(--soft)}td.d span,#move span{display:inline-block;direction:ltr}tr.no td.p,tr.no td{color:var(--soft)}tr.no td.p{font-weight:400}tr.bad small{color:var(--down)}
+.dot{position:absolute;inset-inline-start:0;top:17px;width:8px;height:8px;border-radius:50%;background:var(--soft)}.dot.y{background:var(--up)}.dot.b{background:var(--down)}
+#lock input{display:block;width:100%;min-height:48px;margin:12px 0;border-radius:12px;border:1px solid var(--line);background:var(--deep);padding:0 14px;direction:ltr;text-align:left;font-size:16px}#go{background:var(--gold);color:var(--on);width:100%}
+#say{margin:0 0 14px;padding:12px 14px;border-radius:12px;background:var(--deep);font-size:15px}
+footer{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}footer button{font-size:14px;font-weight:500;color:var(--soft);background:none}
+.busy svg{animation:turn 1s linear infinite}@keyframes turn{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.busy svg{animation:none;opacity:.5}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div><h1 data-t="title"></h1><p id="when" role="status"></p></div>
+    <button id="lang"></button>
+    <button id="re" data-l="refresh"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.5-5.8M20 3v4.5h-4.5"/></svg></button>
+  </header>
+  <p id="say" role="alert" hidden></p>
+  <form class="card" id="lock" hidden>
+    <h2><label for="key" data-t="keyTitle"></label></h2>
+    <input id="key" type="password" autocomplete="off" spellcheck="false">
+    <p class="sub" data-t="keyNote" style="margin-bottom:14px"></p>
+    <button id="go" data-t="open"></button>
+  </form>
+  <main id="all" hidden>
+    <section class="card">
+      <div class="head"><h2 data-t="final"></h2><p class="sub" id="from"></p></div>
+      <div class="big"><div><small data-t="buy21"></small><b id="pay"></b></div><div class="sell"><small data-t="sell"></small><b id="get"></b></div><div id="move"></div></div>
+      <div class="other" id="other"></div>
+      <div class="ref" id="ref"></div>
+    </section>
+    <section class="card">
+      <div class="head"><h2 data-t="sources"></h2><p class="sub" id="count"></p></div>
+      <div class="seg" id="kinds"></div>
+      <table><thead><tr id="cols"></tr></thead><tbody id="rows"></tbody></table>
+    </section>
+    <footer><button id="theme"></button><button id="forget" data-t="forget"></button></footer>
+  </main>
+</div>
+<script>
+"use strict";{
+const URL_="https://api.github.com/repos/lolo9551/gold-test/contents/data/page.json", $=i=>document.getElementById(i);
+const store={get:(k,d)=>{try{return JSON.parse(localStorage.getItem("bot433."+k))??d}catch{return d}},set:(k,v)=>{try{v==null?localStorage.removeItem("bot433."+k):localStorage.setItem("bot433."+k,JSON.stringify(v))}catch{}}};
+const EN={title:"433 price bot",refresh:"Refresh",keyTitle:"GitHub read-only key",keyNote:"The same key as in the app. It stays in this browser.",open:"Open the prices",final:"Sent to the app",buy21:"Gold 21K, you buy",sell:"You sell",sources:"All sources",forget:"Forget the key",
+  source:"Source",buy:"Buy",sellc:"Sell",diff:"From final",light:"Light theme",dark:"Dark theme",coin:"Gold coin",silver:"Silver 999",silverTab:"Silver",run:"Last run",ago:m=>m<1?"now":m<60?m+" min ago":Math.floor(m/60)+" h ago",
+  from:n=>"middle price of "+n+" sources",count:(u,n)=>u+" of "+n+" used",since:"since yesterday",world:"World price 21K",dal:"Daleelak",usd:"Dollar",refused:"GitHub refused the key. Check that it can read gold-test.",net:"The prices could not be read. Check the connection.",late:"The bot has not run for more than 2 hours.",nokind:"does not show it"};
+const AR={title:"بوت الأسعار 433",refresh:"تحديث",keyTitle:"مفتاح GitHub للقراءة فقط",keyNote:"نفس المفتاح المستخدم في التطبيق. يبقى في هذا المتصفح فقط.",open:"افتح الأسعار",final:"المُرسل إلى التطبيق",buy21:"عيار 21، تشتري",sell:"تبيع",sources:"كل المصادر",forget:"انسَ المفتاح",
+  source:"المصدر",buy:"شراء",sellc:"بيع",diff:"عن النهائي",light:"مظهر فاتح",dark:"مظهر داكن",coin:"جنيه ذهب",silver:"فضة 999",silverTab:"فضة",run:"آخر قراءة",ago:m=>m<1?"الآن":m<60?"منذ "+m+" د":"منذ "+Math.floor(m/60)+" س",
+  from:n=>"السعر الأوسط من "+n+" مصدر",count:(u,n)=>"مستخدم "+u+" من "+n,since:"منذ أمس",world:"السعر العالمي عيار 21",dal:"دليلك",usd:"الدولار",refused:"رفض GitHub المفتاح. تأكد أنه يقرأ gold-test.",net:"تعذرت قراءة الأسعار. تحقق من الاتصال.",late:"لم يعمل البوت منذ أكثر من ساعتين.",nokind:"لا يعرضه"};
+const SAY=[[/^used$/,"مستخدم"],[/^used, as a middle price/,"مستخدم كسعر أوسط"],[/^used in place of (.*)/,"مستخدم بدلًا من $1"],[/^same price as (.*), counted once/,"نفس سعر $1، يُحسب مرة واحدة"],[/^too old/,"قديم"],[/^too far from the others/,"بعيد عن الباقي"],[/^no time shown, not used/,"بلا وقت، غير مستخدم"],[/^its time is wrong, not used/,"وقته خاطئ، غير مستخدم"],[/^refused(.*)/,"رفض الموقع$1"],[/^did not answer/,"لم يرد"],[/^opened, but no price found/,"فُتح ولم يوجد سعر"],[/, read by the Gemini bot/,"، قرأه بوت Gemini"]];
+let lang=store.get("lang",(navigator.language||"").startsWith("ar")?"ar":"en"), theme=store.get("theme","dark"), kind=store.get("kind","21"), sort=store.get("sort",["buy",-1]), data=null, busy=false, refused=false;
+const T=()=>lang==="ar"?AR:EN, say=s=>lang==="ar"?SAY.reduce((x,[a,b])=>x.replace(a,b),s):s, add=(p,tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;p.append(e);return e};
+const num=(v,k)=>v==null?"–":v.toLocaleString("en-US",k==="silver"?{minimumFractionDigits:2,maximumFractionDigits:2}:{maximumFractionDigits:0}), signed=(v,k)=>(v>0?"+":v<0?"−":"")+num(Math.abs(v),k);
+const clock=t=>{const d=new Date(t),z={timeZone:"Africa/Cairo"},day=x=>x.toLocaleDateString("en-CA",z),l=lang==="ar"?"ar-EG-u-nu-latn":"en-GB";return (day(d)===day(new Date)?"":d.toLocaleDateString(l,{...z,day:"numeric",month:"short"})+" ")+d.toLocaleTimeString(lang==="ar"?l:"en-US",{...z,hour:"numeric",minute:"2-digit"})};
+const PART={24:8/7,21:1,18:6/7,coin:8};
+const final=k=>{const p=k==="silver"?data.silver:data.gold,f=k==="silver"?1:PART[k];return p?[p.pay*f,p.get==null?null:p.get*f]:[null,null]};   // as the app works them out
+function when(){const m=data&&Math.max(0,Math.floor((Date.now()-Date.parse(data.time))/6e4)); $("when").textContent=data?T().run+" "+clock(data.time)+" · "+T().ago(m):""; if(data&&m>120&&$("say").hidden) tell(T().late)}
+function tell(s){$("say").textContent=s||"";$("say").hidden=!s}
+function draw(){
+  document.documentElement.lang=lang;document.documentElement.dir=lang==="ar"?"rtl":"ltr";theme==="light"?document.documentElement.dataset.theme="light":delete document.documentElement.dataset.theme;
+  document.title=T().title; for(const e of document.querySelectorAll("[data-t]")) e.textContent=T()[e.dataset.t]; for(const e of document.querySelectorAll("[data-l]")) e.setAttribute("aria-label",T()[e.dataset.l]);
+  $("lang").textContent=lang==="ar"?"EN":"ع";$("lang").setAttribute("aria-label",lang==="ar"?"English":"العربية");$("theme").textContent=T()[theme==="light"?"dark":"light"];
+  $("lock").hidden=!!store.get("key","")&&!refused; $("all").hidden=!data; when(); if(!data) return;
+  const [pay,get]=final("21"); $("pay").textContent=num(pay); $("get").textContent=num(get); $("from").textContent=data.gold?T().from(data.gold.sources):"";
+  const was=data.before?.gold, by=was&&pay?Math.round((pay/was-1)*1000)/10:null, m=$("move"); m.replaceChildren(); if(by!=null){add(m,"small",T().since);add(m,"span",(by>0?"▲ ":by<0?"▼ ":"")+Math.abs(by).toFixed(1)+"%",by>0?"up":by<0?"down":"")}
+  $("other").replaceChildren(); for(const [k,n] of [["24","24K"],["18","18K"],["coin",T().coin],["silver",T().silver]]){const e=add($("other"),"div"),[a,b]=final(k);add(e,"small",n);add(e,"b",num(a,k));add(e,"span",num(b,k))}
+  $("ref").replaceChildren(); const d=data.daleelak?.[kind], ref=(n,v)=>{const e=add($("ref"),"span",n+" ");add(e,"b",v)}; const g=data.daleelak?.["21"]; if(g) ref(T().dal+" 21K",num(g[0])+" / "+num(g[1])); if(data.world?.gram21) ref(T().world,num(data.world.gram21)); if(data.world?.usd) ref(T().usd,data.world.usd.toFixed(2));
+  $("kinds").replaceChildren(); for(const k of ["21","24","18","silver"]){const b=add($("kinds"),"button",k==="silver"?T().silverTab:k+"K");b.setAttribute("aria-pressed",k===kind);b.onclick=()=>{store.set("kind",kind=k);draw()}}
+  $("cols").replaceChildren(); for(const [c,n] of [["name",T().source],["buy",T().buy],["sell",T().sellc],["diff",T().diff]]){const h=add($("cols"),"th"),on=sort[0]===c,b=add(h,"button",n+(on?sort[1]>0?" ↑":" ↓":""));h.scope="col";if(on)h.setAttribute("aria-sort",sort[1]>0?"ascending":"descending");b.onclick=()=>{store.set("sort",sort=[c,on?-sort[1]:c==="name"?1:-1]);draw()}}
+  const metal=kind==="silver"?"silver":"gold", F=final(kind)[0];
+  const list=data.sources.filter(s=>s.k[kind]||(metal==="gold"?s.note.gold||s.problem.gold:s.problem.silver)).map(s=>{const p=s.k[kind],note=s.note[metal]||"";return {name:s.name,url:s.url,buy:p?.[0]??null,sell:p?.[1]??null,diff:p&&F?p[0]-F:null,used:note.startsWith("used"),bad:!!s.problem[metal]&&!p,at:s.at[metal],text:p||!s.note[metal]?s.problem[metal]&&!p?s.problem[metal]:note:T().nokind}});
+  const val=x=>x[sort[0]==="diff"?"buy":sort[0]];
+  list.sort((a,b)=>(b.used&&b.buy!=null)-(a.used&&a.buy!=null)||(val(a)==null)-(val(b)==null)||(sort[0]==="name"?a.name.localeCompare(b.name):(val(a)??0)-(val(b)??0))*sort[1]||a.name.localeCompare(b.name));
+  $("count").textContent=T().count(list.filter(x=>x.used).length,list.length);
+  $("rows").replaceChildren(...list.map(x=>{const r=document.createElement("tr"),c=add(r,"td");r.className=x.bad?"no bad":x.used?"":"no";add(c,"span",null,"dot "+(x.bad?"b":x.used?"y":""));
+    const n=add(c,"b"); if(/^https:\/\//.test(x.url||"")){const a=add(n,"a",x.name);a.href=x.url;a.target="_blank";a.rel="noopener noreferrer"}else n.textContent=x.name;
+    add(c,"small",[x.at&&clock(x.at),x.text&&x.text!=="used"?say(x.text):""].filter(Boolean).join(" · ")); add(r,"td",num(x.buy,kind),"p");add(r,"td",num(x.sell,kind));add(add(r,"td",null,"d"),"span",x.diff==null?"–":signed(Math.abs(x.diff)<(kind==="silver"?.005:.5)?0:x.diff,kind));return r}));
+}
+async function load(){
+  const key=store.get("key",""); if(!key||busy) return; busy=true;$("re").classList.add("busy"); const stop=new AbortController(),t=setTimeout(()=>stop.abort(),15000);
+  try{const r=await fetch(URL_,{signal:stop.signal,cache:"no-store",headers:{Authorization:"Bearer "+key,Accept:"application/vnd.github.raw+json"}});
+    if([401,403,404].includes(r.status)) throw new Error("key"); if(!r.ok) throw new Error("net"); data=await r.json(); refused=false; tell("")
+  }catch(e){tell(T()[e.message==="key"?"refused":"net"]);if(e.message==="key") refused=true}
+  clearTimeout(t);busy=false;$("re").classList.remove("busy");draw();
+}
+$("lock").onsubmit=e=>{e.preventDefault();const k=$("key").value.trim();if(!k){$("key").focus();return}store.set("key",k);$("key").value="";load()};
+$("re").onclick=load; $("lang").onclick=()=>{store.set("lang",lang=lang==="ar"?"en":"ar");draw()}; $("theme").onclick=()=>{store.set("theme",theme=theme==="light"?"dark":"light");draw()}; $("forget").onclick=()=>{store.set("key",null);data=null;tell("");draw()};
+setInterval(()=>{if(!document.hidden&&data){when();if(Date.now()-Date.parse(data.time)>30*6e4)load()}},3e5); document.addEventListener("visibilitychange",()=>{if(!document.hidden)load()});
+draw();load();
+}
+</script>
+</body>
+</html>
