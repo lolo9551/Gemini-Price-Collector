@@ -21,7 +21,7 @@ h1{margin:0;font-size:1.45rem;line-height:1.3;color:var(--gold)}#when{margin:4px
 button,input{font:inherit;font-size:.9rem;color:inherit}
 button{background:var(--card-2);border:1px solid var(--border);padding:9px 14px;border-radius:10px;cursor:pointer;min-height:42px}button:hover{border-color:var(--gold)}button:disabled{opacity:.6}
 .btn-gold{background:var(--gold);color:var(--on);border-color:var(--gold);font-weight:700}
-.grid{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:20px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:20px}
 .card,section{background:var(--card);border:1px solid var(--border);border-radius:14px}.card{padding:16px}
 .card .label{color:var(--muted);font-size:.85rem}.card .value{font-size:1.55rem;font-weight:700;line-height:1.3;margin-top:6px;white-space:nowrap}.card .value small{font-size:.8rem;font-weight:400;color:var(--muted)}.card .under{font-size:.88rem;color:var(--muted);margin-top:4px}.card .under b{color:var(--text)}
 .featured{border-color:var(--gold)}.featured .value{color:var(--gold)}
@@ -38,7 +38,6 @@ th button{all:unset;cursor:pointer;padding:4px 0;font-weight:600}th button:focus
 #say{margin:0 0 16px;padding:12px 14px;border-radius:12px;border:1px solid var(--err);font-size:.9rem}
 #lock input{flex:1 1 240px;max-width:380px;min-height:42px;padding:9px 12px;border-radius:10px;border:1px solid var(--border);background:var(--bg);direction:ltr;text-align:left;font-size:16px}
 footer{display:flex;flex-wrap:wrap;gap:4px 22px;justify-content:center}footer button{background:none;border:0;color:var(--muted);text-decoration:underline;font-size:.85rem}
-@media(max-width:860px){.grid{grid-template-columns:repeat(2,1fr)}.featured{grid-column:1/-1}}
 @media(max-width:700px){.lists{grid-template-columns:1fr}.meta{grid-template-columns:1fr 1fr}.meta div:last-child:nth-child(odd){grid-column:1/-1}section{padding:16px 14px}table{font-size:.85rem}th,td{padding-inline:0 11px}.pc{display:none}}
 </style>
 </head>
@@ -104,7 +103,7 @@ function draw(){
   $("re").textContent=T()[busy?"loading":"refresh"];
   $("ask").hidden=!!store.get("key","")&&!refused; $("all").hidden=!data; when(); if(!data) return;
   const change=m=>{const was=data.before?.[m],now=data[m]?.pay;return was&&now?Math.round((now/was-1)*1000)/10:null}, arrow=(p,by)=>{add(p,"b",(by>0?"▲ ":by<0?"▼ ":"")+Math.abs(by).toFixed(1)+"%",by>0?"ok":by<0?"err":"").dir="ltr"};
-  $("cards").replaceChildren(); for(const [k,n] of [["21","21K"],["24","24K"],["18","18K"],["coin",T().coin],["silver",T().silver]]){const [p,g]=final(k);if(p==null)continue;const c=add($("cards"),"div",null,k==="21"?"card featured":"card");add(c,"div",n+(k==="coin"?"":" · "+T().g),"label");const v=add(c,"div",num(p,k)+" ","value");add(v,"small",T().item);const u=add(c,"div",T().sell+" ","under");add(u,"b",num(g,k))}
+  $("cards").replaceChildren(); for(const [k,n] of [["21","21K"],["silver",T().silver]]){const [p,g]=final(k);if(p==null)continue;const c=add($("cards"),"div",null,k==="21"?"card featured":"card");add(c,"div",n+(k==="coin"?"":" · "+T().g),"label");const v=add(c,"div",num(p,k)+" ","value");add(v,"small",T().item);const u=add(c,"div",T().sell+" ","under");add(u,"b",num(g,k))}
   const K=n=>n+"K", w=g=>g>=1000?g/1000+T().kg:g+T().gm;
   const GOLD=[[K(24),8/7],[K(22),22/21],[K(18),6/7],[K(14),14/21],[T().coin,8],[T().half,4],[T().quarter,2]], SILVER=[["925",925/999],["900",900/999],["800",800/999],[T().sCoin,8]];
   const GBARS=[2.5,5,10,15.55,20,31.1,50,100,250,500,1000].map(g=>[w(g),8/7*g]), SBARS=[31.1,100,250,1000].map(g=>[w(g),g]);
