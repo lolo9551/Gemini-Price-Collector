@@ -52,7 +52,15 @@ DOAAH_URL = "https://www.doaah.com/gold-price-egypt/"
 # Insta Dahab: allowed by its owners on 26 Dec 2026 for research only. WHEN THEY ASK TO STOP, TAKE IT OUT AT ONCE (delete every "instadahab").
 INSTADAHAB_URL = "https://instadahab.com/eg/gold-price"
 # These often show another source's price: in a run where the two are exactly equal, the first is left out of the average. Otherwise it counts.
-COPY_OF: dict[str, str] = {"doaah": "isagha", "instadahab": "goldbullioneg"}
+# Gramz shows the prices of Dahab Masr.
+COPY_OF: dict[str, str] = {"doaah": "isagha", "instadahab": "goldbullioneg", "gramz": "dahabmasr"}
+# The same pages as in the gold-test bot, read in the same way (page_reader.py). Kept or removed in both bots together (27 Dec 2026).
+SHARED_PAGES = {
+    "masrawy": ("site", "https://www.masrawy.com/gold"),
+    "swissgold": ("swissgold", "https://www.swissgold.com.eg/product/gold-coin-king-george"),
+    "gramz": ("gramz", "https://gramz.app/prices/en/gold-price-today-egypt"),
+    "kmk": ("kmk", "https://kmk-gold.com/en/products/gold"),
+}
 TROY_OUNCE_GRAMS = 31.1034768
 
 
@@ -196,6 +204,10 @@ MAX_QUOTE_AGE_HOURS_BY_SOURCE: dict[str, float] = {
     "dahabmasr": 12.0,
     "goldady": 12.0,
     "doaah": 12.0,
+    "masrawy": 24.0,
+    "swissgold": 24.0,
+    "gramz": 24.0,
+    "kmk": 24.0,
     "instadahab": 12.0,
     "elmanahri_telegram": 24.0,
     "goldprices10_telegram": 24.0,
@@ -1074,6 +1086,34 @@ def fetch_first_table(source: str, url: str) -> dict[str, Any]:
         err_txt = _fmt_exc(exc)
         logger.warning("[%s] fetch error: %s", source, err_txt)
         return {"source": source, "url": url, "karat_21": None, "ok": False, "error": err_txt}
+
+
+def fetch_shared_page(source: str, previous: dict[str, Any] | None = None) -> dict[str, Any]:
+    """A page that the gold-test bot reads too. A price older than its limit is not used. Where the page shows no time (Swiss Gold),
+    the price counts from the run in which it changed, and not before it was seen to change, as in the gold-test bot."""
+    import page_reader
+
+    kind, url = SHARED_PAGES[source]
+    quote = {"source": source, "url": url, "karat_21": None, "ok": False, "error": "21k_not_found"}
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "433/1.0", "Accept-Language": "ar,en;q=0.5"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            got = page_reader.read_gold(kind, resp.read(6_000_000).decode("utf-8", "replace"))
+        if not got:
+            return quote
+        now, val, at = datetime.now(timezone.utc), round(float(got["pay"]), 2), got["at"]
+        if at is None:
+            before = next((q for q in (previous or {}).get("debug_quotes") or [] if isinstance(q, dict) and q.get("source") == source), {})
+            at = now if before.get("karat_21") else now - timedelta(hours=MAX_QUOTE_AGE_HOURS_BY_SOURCE[source] + 1)   # seen for the first time: it must move first
+            if before.get("karat_21") == val:
+                at = _parse_iso_utc(before.get("price_updated_at")) or at
+        logger.info("[%s] extracted 21K = %.2f (page time %s)", source, val, at.isoformat())
+        old = (now - at).total_seconds() > MAX_QUOTE_AGE_HOURS_BY_SOURCE[source] * 3600
+        return {**quote, "karat_21": val, "price_updated_at": at.isoformat(), "ok": not old, "error": "too_old" if old else None}
+    except Exception as exc:
+        err_txt = _fmt_exc(exc)
+        logger.warning("[%s] fetch error: %s", source, err_txt)
+        return {**quote, "error": err_txt}
 
 
 def fetch_goldady(expected_21k: float | None = None) -> dict[str, Any]:
@@ -2127,6 +2167,7 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None, previou
         _safe_goldady(lambda: _safe_web_with_pw("goldady", GOLDADY_URL, fetch_goldady)),
         asyncio.wait_for(asyncio.to_thread(fetch_first_table, "doaah", DOAAH_URL), timeout=25),
         asyncio.wait_for(asyncio.to_thread(fetch_first_table, "instadahab", INSTADAHAB_URL), timeout=25),
+        *(asyncio.wait_for(asyncio.to_thread(fetch_shared_page, name, previous), timeout=25) for name in SHARED_PAGES),
         return_exceptions=True,
     )
     defaults = [
@@ -2145,6 +2186,7 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None, previou
         ("goldady", GOLDADY_URL),
         ("doaah", DOAAH_URL),
         ("instadahab", INSTADAHAB_URL),
+        *((name, url) for name, (_, url) in SHARED_PAGES.items()),
     ]
     out: list[dict[str, Any]] = []
     for (name, url), item in zip(defaults, gathered):
@@ -3337,6 +3379,7 @@ async def main(output_path: str | Path | None = None) -> None:
             {"source": "goldady", "url": GOLDADY_URL, "karat_21": None, "ok": False, "error": err},
             {"source": "doaah", "url": DOAAH_URL, "karat_21": None, "ok": False, "error": err},
             {"source": "instadahab", "url": INSTADAHAB_URL, "karat_21": None, "ok": False, "error": err},
+            *({"source": name, "url": url, "karat_21": None, "ok": False, "error": err} for name, (_, url) in SHARED_PAGES.items()),
         ]
 
     for i, q in enumerate(web_quotes):

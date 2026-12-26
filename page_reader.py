@@ -1,6 +1,6 @@
 """Reads the 21K price of a shop's page: the row of عيار 21, and only when 24K and 18K fit it.
 Copied unchanged from collector.py of gold-test, so that both bots read the same page in the same way."""
-import html, re
+import html, json, re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -83,3 +83,70 @@ def read_site(text):
         if not agrees(g21, after_label(text, r"عيار %d" % k, "gold"), k):
             raise ValueError("the karats do not fit each other")
     return {"gold": two_sides(g21), "at": page_time(text)}
+
+
+def karats(price, k):
+    """Keeps what a page shows for each karat beside its 21K price, for the log of all karats (karats.py): {"24": [pay, get], ...}.
+    get is None where only one price is shown. Nothing is calculated."""
+    return dict(price, k={str(n): [max(k[n]), min(k[n]) if min(k[n]) < max(k[n]) else None] for n in (24, 21, 18) if k.get(n)})
+
+
+ENGLISH = {          # how the page writes one karat, its time, and the form of that time
+    "gramz":   (r"Local - %dK ({n}) EGP ({n}) EGP", r"Last Update: ?(\w{3} \d{1,2}, 20\d\d, \d{1,2}:\d\d [AP]M)", "%b %d, %Y, %I:%M %p"),
+}
+
+
+def read_english(kind, text):
+    row, clock, form = ENGLISH[kind]
+    when, k = re.search(clock, text), {}
+    for karat in (24, 21, 18):
+        m = re.search(row.replace("{n}", NUM).replace("%d", str(karat)), text)
+        if m:
+            k[karat] = [number(m[1]), number(m[2])]
+    if not when or 21 not in k or not all(in_range("gold", x) for x in k[21]):
+        return {}
+    if max(k[21]) / min(k[21]) - 1 > LIMITS["gold"]["gap"] or not all(agrees(k[21], v, n) for n, v in k.items()):
+        raise ValueError("the karats do not fit each other")
+    clock = re.sub(r"\b00:(\d\d) ?([AP]M)", r"12:\1 \2", re.sub(r" [^\w\s,:/-] ?", " ", " ".join(when.groups())))   # Dahab Zaman writes 00:01 PM at noon
+    at = datetime.strptime(clock, form).replace(tzinfo=CAIRO)
+    return {"gold": karats(two_sides(k[21]), k), "at": at.astimezone(timezone.utc)}
+
+
+def read_kmk(page):
+    """KMK Gold: the page's code has each karat with its time, and the table shows the same prices. Both must agree."""
+    k, at = {}, None
+    for karat, buy, sell, when in re.findall(r'"karat":"(\d\d)K","buyPrice":([\d.]+),"sellPrice":([\d.]+),(?:(?!"karat").){0,300}?"updatedAt":"(20[^"]+)"', page, re.S):
+        k[int(karat)] = [float(buy), float(sell)]
+        at = when if karat == "21" else at
+    if 21 not in k or not all(in_range("gold", x) for x in k[21]):
+        return {}
+    shown = re.search(rf"21K Gold 21K(?:(?!18K Gold).){{0,60}}?Customer buys ({NUM}) Customer sells ({NUM})", to_text(page))
+    if not shown or [number(x) for x in shown.groups()] != k[21]:
+        raise ValueError("the table and the page's code do not say the same")
+    if max(k[21]) / min(k[21]) - 1 > LIMITS["gold"]["gap"] or not all(agrees(k[21], v, n) for n, v in k.items()):
+        raise ValueError("the karats do not fit each other")
+    return {"gold": karats(two_sides(k[21]), k), "at": datetime.fromisoformat(at).astimezone(timezone.utc)}
+
+
+def read_swissgold(page):
+    """The 21K coin of 8 g in the page's code, less the "Premium over spot" that the page shows: (45,616 - 416) / 8 = 5,650. What you pay only."""
+    for block in re.findall(r'<script type="application/ld\+json"[^>]*>(.*?)</script>', page, re.S):
+        item = json.loads(block)
+        if not isinstance(item, dict) or item.get("@type") != "Product":
+            continue
+        offer, weight = item.get("offers") or {}, item.get("weight") or {}
+        extra = re.search(rf"Premium over spot ({NUM}) EGP", to_text(page))
+        if not extra or not offer.get("price"):
+            return {}
+        if (item.get("material"), weight.get("value"), weight.get("unitCode"), offer.get("priceCurrency")) != ("Gold 21K", 8, "GRM", "EGP"):
+            raise ValueError("this is no longer the 21K coin of 8 g")
+        gram = round((float(offer["price"]) - number(extra[1])) / 8, 2)
+        return {"gold": karats({"pay": gram, "get": None}, {21: [gram]})} if in_range("gold", gram) else {}
+    return {}
+
+
+def read_gold(kind, page):
+    """{pay, get, k, at} of one of the pages that both bots read. at is None where the page shows no time."""
+    text = to_text(page)
+    got = read_kmk(page) if kind == "kmk" else read_swissgold(page) if kind == "swissgold" else read_english(kind, text) if kind in ENGLISH else read_site(text)
+    return {**got["gold"], "at": got.get("at")} if got.get("gold") else None
