@@ -52,14 +52,15 @@ DOAAH_URL = "https://www.doaah.com/gold-price-egypt/"
 # Insta Dahab: allowed by its owners on 26 Dec 2026 for research only. WHEN THEY ASK TO STOP, TAKE IT OUT AT ONCE (delete every "instadahab").
 INSTADAHAB_URL = "https://instadahab.com/eg/gold-price"
 # These often show another source's price: in a run where the two are exactly equal, the first is left out of the average. Otherwise it counts.
-# Gramz shows the prices of Dahab Masr.
-COPY_OF: dict[str, str] = {"doaah": "isagha", "instadahab": "goldbullioneg", "gramz": "dahabmasr"}
+# Gramz shows the prices of Dahab Masr. Amr Al Ghayati is the founder of MSA Gold.
+COPY_OF: dict[str, str] = {"doaah": "isagha", "instadahab": "goldbullioneg", "gramz": "dahabmasr", "alghayati_telegram": "msagold"}
 # The same pages as in the gold-test bot, read in the same way (page_reader.py). Kept or removed in both bots together (27 Dec 2026).
 SHARED_PAGES = {
     "masrawy": ("site", "https://www.masrawy.com/gold"),
     "swissgold": ("swissgold", "https://www.swissgold.com.eg/product/gold-coin-king-george"),
     "gramz": ("gramz", "https://gramz.app/prices/en/gold-price-today-egypt"),
     "kmk": ("kmk", "https://kmk-gold.com/en/products/gold"),
+    "souqeldahb": ("souq", "https://souqeldahb.com/"),
 }
 TROY_OUNCE_GRAMS = 31.1034768
 
@@ -81,6 +82,12 @@ class TelegramSourceConfig:
 
 
 TELEGRAM_SOURCES: tuple[TelegramSourceConfig, ...] = (
+    TelegramSourceConfig(                    # the group of the founder of MSA Gold, read by short_posts.py
+        name="alghayati_telegram",
+        entity="Amr_ALGhayati",
+        photo_shot_path=Path("/tmp/alghayati_tg.jpg"),
+        preview_shot_path=Path("/tmp/alghayati_preview.png"),
+    ),
     TelegramSourceConfig(                    # writes "610/630 دهب 76/77 فضه": read by short_posts.py, never from its pictures
         name="redalazurde_telegram",
         entity="redalazurde",
@@ -165,6 +172,8 @@ TELEGRAM_SOURCES: tuple[TelegramSourceConfig, ...] = (
 # Sahm Misr posts up to once a minute, so its page is asked only for posts with "عيار 21".
 # Shops whose price pictures are read first by table_reader.py, the reader of the gold-test bot. The older ways are the backup.
 PICTURE_TABLES = ("omar_reda_telegram",)
+PUBLIC_GROUPS = {"elamana_telegram": "elamana", "alghayati_telegram": "alghayati"}    # their messages have public pages: short_posts.py
+GROUP_TOP: dict[str, int] = {}           # the number of the newest message of each group, saved in prices.json
 PRICE_POSTS_ONLY = {
     "goldprices10_telegram": "https://t.me/s/goldprices10",
     "sahmmisr_telegram": "https://t.me/s/sahmmisr?q=%D8%B9%D9%8A%D8%A7%D8%B1%2021",
@@ -214,6 +223,8 @@ MAX_QUOTE_AGE_HOURS_BY_SOURCE: dict[str, float] = {
     "swissgold": 24.0,
     "gramz": 24.0,
     "kmk": 24.0,
+    "souqeldahb": 24.0,
+    "alghayati_telegram": 24.0,
     "instadahab": 12.0,
     "elmanahri_telegram": 24.0,
     "redalazurde_telegram": 24.0,
@@ -548,6 +559,14 @@ def _extract_21k_from_text(
             return max(loose)
 
     return None
+
+
+def _extract_elamana_21k(text: str) -> tuple[float | None, str | None]:
+    """elamana_telegram: the selling price of 21K in its price list. The general readers missed it, because the shop writes "5630جنيه" without a
+    space, and took an old post in which only the 24K buying price had one: 6440 x 21/24 = 5635 (found on 27 Dec 2026)."""
+    import short_posts
+    k = short_posts.amana(text)
+    return (max(k[21]), "price_list_21k") if k else (None, None)
 
 
 def _extract_reda_21k(text: str, expected_21k: float | None) -> tuple[float | None, str | None]:
@@ -2079,18 +2098,33 @@ def _last_real_price(source: str, previous: dict[str, Any] | None) -> dict[str, 
     return None
 
 
+def _fetch_public_group(cfg: TelegramSourceConfig, last: float | None) -> dict[str, Any]:
+    """The newest price in a public Telegram group, read as anyone can see it, without the Telegram key."""
+    import short_posts
+    group = PUBLIC_GROUPS[cfg.name]
+    price, GROUP_TOP[group] = short_posts.group_price(
+        lambda url: _fetch_html_with_meta(url, timeout=8, retries=0)[0], group, last, datetime.now(timezone.utc), GROUP_TOP.get(group, 0),
+        timedelta(hours=MAX_QUOTE_AGE_HOURS_BY_SOURCE[cfg.name]))
+    val = round(max(price["k"][21]), 2) if price else None
+    logger.info("[%s:group] %s", cfg.name, "21K = %.2f (post of %s)" % (val, price["at"].isoformat()) if price else "no price post")
+    return {"source": cfg.name, "url": cfg.url, "tg_channel": cfg.entity, "karat_21": val, "tg_extract_origin": "public_group_post",
+            "tg_price_side": "higher_of_pair", "price_updated_at": price["at"].isoformat() if price else None,
+            "ok": bool(price), "error": None if price else "no_price_post"}
+
+
 def _msagold_from_group(expected_21k: float | None, previous: dict[str, Any] | None) -> dict[str, Any] | None:
     """MSA Gold's price from the public Telegram group of its owner, when msagold.com could not be read (short_posts.py)."""
     import short_posts
     last = expected_21k or ((previous or {}).get("prices") or {}).get("21")
     try:
-        price, _ = short_posts.group_price(lambda url: _fetch_html_with_meta(url, timeout=12, retries=0)[0], last, datetime.now(timezone.utc))
+        price, _ = short_posts.group_price(lambda url: _fetch_html_with_meta(url, timeout=12, retries=0)[0], "alghayati", last, datetime.now(timezone.utc),
+                                           GROUP_TOP.get("alghayati", 0), short_posts.BACKUP)
     except Exception as exc:
         logger.info("[msagold:group] %s", _fmt_exc(exc))
         return None
-    logger.info("[msagold:group] %s", "21K = %.2f" % price["pay"] if price else "no new price")
+    logger.info("[msagold:group] %s", "21K = %.2f" % max(price["k"][21]) if price else "no new price")
     return price and {
-        "source": "msagold", "url": f"https://t.me/{short_posts.GROUP}", "karat_21": price["pay"], "price_updated_at": price["at"].isoformat(),
+        "source": "msagold", "url": "https://t.me/Amr_ALGhayati", "karat_21": max(price["k"][21]), "price_updated_at": price["at"].isoformat(),
         "tg_extract_origin": "owner_telegram_group", "ok": True, "error": None,
     }
 
@@ -2284,6 +2318,8 @@ async def _fetch_telegram_channel_async(
                 text_msgs_count += 1
             if cfg.name == "redalazurde_telegram":
                 val, origin = _extract_reda_21k(txt, expected_21k)
+            elif cfg.name == "elamana_telegram":
+                val, origin = _extract_elamana_21k(txt)
             elif cfg.name == "elmanahri_telegram":
                 val, origin = _extract_elmanahri_21k_from_text(txt, expected_21k=expected_21k)
             else:
@@ -2302,13 +2338,13 @@ async def _fetch_telegram_channel_async(
             elif (
                 getattr(msg, "photo", None) is not None
                 and len(photo_msgs) < 7
-                and cfg.name != "redalazurde_telegram"
+                and cfg.name not in ("redalazurde_telegram", "elamana_telegram")
                 and not _picture_empty(_picture_key(cfg.entity, getattr(msg, "id", 0) or 0))
             ):
                 photo_msgs.append((idx, msg))
 
         # Second pass on text messages with loose fallback so channels don't get stuck on OCR
-        if not candidates and text_msgs_count > 0 and cfg.name != "redalazurde_telegram":
+        if not candidates and text_msgs_count > 0 and cfg.name not in ("redalazurde_telegram", "elamana_telegram"):
             for idx, msg in enumerate(messages):
                 txt = (
                     getattr(msg, "message", None)
@@ -2924,8 +2960,11 @@ async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> li
     fallback_cfgs: list[TelegramSourceConfig] = []
 
     async def _try_public(cfg: TelegramSourceConfig) -> tuple[str, dict[str, Any] | None]:
-        if cfg.name == "elamana_telegram":
-            return cfg.name, {"_preview_diag": {"reason": "skipped_private_group"}}
+        if cfg.name in PUBLIC_GROUPS:
+            try:
+                return cfg.name, await asyncio.wait_for(asyncio.to_thread(_fetch_public_group, cfg, expected_21k), timeout=35)
+            except Exception as exc:
+                return cfg.name, {"_preview_diag": {"reason": f"group_err:{_fmt_exc(exc)}"}}
         if PHONE_QUOTES.get(cfg.name, {}).get("ok"):
             return cfg.name, {**PHONE_QUOTES[cfg.name], "tg_channel": cfg.entity}
         if cfg.name in PRICE_POSTS_ONLY:
@@ -2961,7 +3000,7 @@ async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> li
         found = pub_map.get(cfg.name)
         if isinstance(found, dict) and isinstance(found.get("_preview_diag"), dict):
             preview_diags[cfg.name] = found["_preview_diag"]
-        if cfg.name in PRICE_POSTS_ONLY:                 # never the general reader: it would take other posts too
+        if cfg.name in PRICE_POSTS_ONLY or cfg.name == "alghayati_telegram" or cfg.name in PUBLIC_GROUPS and found and found.get("source"):     # never the general reader: it would take other posts too
             public_results[cfg.name] = found if found and found.get("source") else {
                 "source": cfg.name, "url": cfg.url, "tg_channel": cfg.entity, "karat_21": None, "ok": False,
                 "error": preview_diags.get(cfg.name, {}).get("reason") or "no_price_post",
@@ -3387,6 +3426,7 @@ async def main(output_path: str | Path | None = None) -> None:
     target_path = Path(output_path) if output_path is not None else OUTPUT_PATH
     previous = _load_previous_prices(target_path)
     _load_pictures(previous)
+    GROUP_TOP.update({k: v for k, v in ((previous or {}).get("group_top") or {}).items() if isinstance(v, int)})
 
     try:                                             # before the others: reading pictures keeps this machine busy for some seconds
         await asyncio.wait_for(asyncio.to_thread(_read_phone, previous), timeout=60)
@@ -3682,6 +3722,7 @@ async def main(output_path: str | Path | None = None) -> None:
         "debug_quotes": quotes,
         "picture_memory": _saved_pictures(),
         "phone_memory": dict(PHONE_MEMORY),
+        "group_top": dict(GROUP_TOP),
     }
 
     target_path.write_text(

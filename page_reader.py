@@ -145,8 +145,27 @@ def read_swissgold(page):
     return {}
 
 
+def read_souq(page):
+    """Souq El Dahb: the prices in the page's code (LAST_PRICES), with the time of the last change. The table that a visitor sees must say the same."""
+    found = re.search(r"var LAST_PRICES = (\{.*?\});", page, re.S)
+    if not found:
+        return {}
+    data = json.loads(found[1])
+    if (data.get("currency"), data.get("unit")) != ("EGP", "جرام"):
+        raise ValueError("the prices are no longer pounds for a gram")
+    k = {int(x["karat"]): [round(float(x[side]), 2) for side in ("buy", "sell") if x.get(side)] for x in data["karats"] if x.get("karat") in (24, 21, 18)}
+    if not k.get(21) or not all(in_range("gold", x) for x in k[21]):
+        return {}
+    shown = re.search(rf"عيار 21 ({NUM}) ({NUM})", to_text(page))
+    if not shown or sorted(number(x) for x in shown.groups()) != sorted(k[21]):
+        raise ValueError("the table and the page's code do not say the same")
+    if max(k[21]) / min(k[21]) - 1 > LIMITS["gold"]["gap"] or not all(agrees(k[21], v, n) for n, v in k.items()):
+        raise ValueError("the karats do not fit each other")
+    return {"gold": karats(two_sides(k[21]), k), "at": datetime.fromisoformat(data["updated_at"]).astimezone(timezone.utc)}
+
+
 def read_gold(kind, page):
     """{pay, get, k, at} of one of the pages that both bots read. at is None where the page shows no time."""
     text = to_text(page)
-    got = read_kmk(page) if kind == "kmk" else read_swissgold(page) if kind == "swissgold" else read_english(kind, text) if kind in ENGLISH else read_site(text)
+    got = read_kmk(page) if kind == "kmk" else read_swissgold(page) if kind == "swissgold" else read_souq(page) if kind == "souq" else read_english(kind, text) if kind in ENGLISH else read_site(text)
     return {**got["gold"], "at": got.get("at")} if got.get("gold") else None
