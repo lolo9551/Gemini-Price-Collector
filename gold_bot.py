@@ -81,6 +81,12 @@ class TelegramSourceConfig:
 
 
 TELEGRAM_SOURCES: tuple[TelegramSourceConfig, ...] = (
+    TelegramSourceConfig(                    # writes "610/630 دهب 76/77 فضه": read by short_posts.py, never from its pictures
+        name="redalazurde_telegram",
+        entity="redalazurde",
+        photo_shot_path=Path("/tmp/redalazurde_tg.jpg"),
+        preview_shot_path=Path("/tmp/redalazurde_preview.png"),
+    ),
     TelegramSourceConfig(
         name="elamana_telegram",
         entity="elamanaAm",
@@ -210,6 +216,7 @@ MAX_QUOTE_AGE_HOURS_BY_SOURCE: dict[str, float] = {
     "kmk": 24.0,
     "instadahab": 12.0,
     "elmanahri_telegram": 24.0,
+    "redalazurde_telegram": 24.0,
     "goldprices10_telegram": 24.0,
     "sahmmisr_telegram": 24.0,
     "yousif_facebook": 24.0,
@@ -541,6 +548,13 @@ def _extract_21k_from_text(
             return max(loose)
 
     return None
+
+
+def _extract_reda_21k(text: str, expected_21k: float | None) -> tuple[float | None, str | None]:
+    """redalazurde_telegram: "610/630 دهب 76/77 فضه", the higher side of the gold pair (short_posts.py)."""
+    import short_posts
+    pair = short_posts.gold(short_posts.clean(text), expected_21k)
+    return (float(pair[1]), "short_pair_21k") if pair else (None, None)
 
 
 def _extract_elmanahri_21k_from_text(
@@ -2065,6 +2079,22 @@ def _last_real_price(source: str, previous: dict[str, Any] | None) -> dict[str, 
     return None
 
 
+def _msagold_from_group(expected_21k: float | None, previous: dict[str, Any] | None) -> dict[str, Any] | None:
+    """MSA Gold's price from the public Telegram group of its owner, when msagold.com could not be read (short_posts.py)."""
+    import short_posts
+    last = expected_21k or ((previous or {}).get("prices") or {}).get("21")
+    try:
+        price, _ = short_posts.group_price(lambda url: _fetch_html_with_meta(url, timeout=12, retries=0)[0], last, datetime.now(timezone.utc))
+    except Exception as exc:
+        logger.info("[msagold:group] %s", _fmt_exc(exc))
+        return None
+    logger.info("[msagold:group] %s", "21K = %.2f" % price["pay"] if price else "no new price")
+    return price and {
+        "source": "msagold", "url": f"https://t.me/{short_posts.GROUP}", "karat_21": price["pay"], "price_updated_at": price["at"].isoformat(),
+        "tg_extract_origin": "owner_telegram_group", "ok": True, "error": None,
+    }
+
+
 async def _fetch_web_sources_isolated(expected_21k: float | None = None, previous: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     async def _safe_bullion() -> dict[str, Any]:
         # Timed runs leave Gold Bullion out: its terms ask for permission before a bot collects its data.
@@ -2077,6 +2107,16 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None, previou
             return {"source": "goldbullioneg", "url": GOLDBULLION_URL, "karat_21": None, "ok": False, "error": f"isolated_err:{err_txt}"}
 
     async def _safe_msa() -> dict[str, Any]:
+        res = await _msa_website()
+        if res.get("ok"):
+            return res
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(_msagold_from_group, expected_21k, previous), timeout=40) or res
+        except Exception as exc:
+            logger.info("[msagold:group] %s", _fmt_exc(exc))
+            return res
+
+    async def _msa_website() -> dict[str, Any]:
         try:
             res = await asyncio.wait_for(asyncio.to_thread(fetch_msagold, expected_21k), timeout=25)
             if res.get("ok"):
@@ -2242,7 +2282,9 @@ async def _fetch_telegram_channel_async(
             )
             if txt.strip():
                 text_msgs_count += 1
-            if cfg.name == "elmanahri_telegram":
+            if cfg.name == "redalazurde_telegram":
+                val, origin = _extract_reda_21k(txt, expected_21k)
+            elif cfg.name == "elmanahri_telegram":
                 val, origin = _extract_elmanahri_21k_from_text(txt, expected_21k=expected_21k)
             else:
                 val, origin = _extract_tg_value_with_origin(
@@ -2260,12 +2302,13 @@ async def _fetch_telegram_channel_async(
             elif (
                 getattr(msg, "photo", None) is not None
                 and len(photo_msgs) < 7
+                and cfg.name != "redalazurde_telegram"
                 and not _picture_empty(_picture_key(cfg.entity, getattr(msg, "id", 0) or 0))
             ):
                 photo_msgs.append((idx, msg))
 
         # Second pass on text messages with loose fallback so channels don't get stuck on OCR
-        if not candidates and text_msgs_count > 0:
+        if not candidates and text_msgs_count > 0 and cfg.name != "redalazurde_telegram":
             for idx, msg in enumerate(messages):
                 txt = (
                     getattr(msg, "message", None)
@@ -2599,7 +2642,7 @@ def _fetch_telegram_public_preview(
         return {"_preview_diag": diag}
 
     text_posts = [p for p in posts_list if (p.get("text") or "").strip()]
-    photo_posts = [p for p in posts_list if p.get("photo_urls")]
+    photo_posts = [p for p in posts_list if p.get("photo_urls")] if cfg.name != "redalazurde_telegram" else []
     diag["text_posts_count"] = len(text_posts)
     diag["photo_posts_count"] = len(photo_posts)
     if text_posts:
@@ -2611,7 +2654,9 @@ def _fetch_telegram_public_preview(
         if not raw_txt.strip():
             continue
         txt = _normalize_digits(raw_txt)
-        if cfg.name == "elmanahri_telegram":
+        if cfg.name == "redalazurde_telegram":
+            val, origin = _extract_reda_21k(txt, expected_21k)
+        elif cfg.name == "elmanahri_telegram":
             val, origin = _extract_elmanahri_21k_from_text(txt, expected_21k=expected_21k)
         elif cfg.name == "selema_gold_telegram" and _extract_selema_21k(txt) is not None:
             val, origin = _extract_selema_21k(txt), "public_preview_gold_pair"
