@@ -365,6 +365,9 @@ def picture_prices(data, single=False, card=False, yousif=False, seen=None):
                 pay, get = found["gold"]["pay"], found["gold"]["get"]
                 y = min(a[0] for a in spots for b in spots if abs(a[0] - b[0]) < 10 and most(a[2]) == pay and most(b[2]) == get)
                 found["gold"]["at"] = card_time(whole, y * whole.width / WIDE, seen)
+                if not found["gold"]["at"]:      # the card writes its time in a new way: then the age that Facebook shows, like "3m"
+                    age = post_age(whole, y * whole.width / WIDE)
+                    found["gold"]["at"] = seen - (age[0] + age[1]) / 2 if age else None
             if found:
                 return found
     return {}

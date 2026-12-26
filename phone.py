@@ -98,7 +98,7 @@ def page(pass_, where, name, read, known, now):
     memory, price, opened, posted = known.setdefault(name, {}), None, 0, None
     keys = {file: hashlib.sha256(file.encode()).hexdigest()[:16] for _, file in pictures}
     for taken, file in pictures:
-        if keys[file] not in memory or (name == "yousif" and memory[keys[file]] and "posted" not in memory[keys[file]]):   # or read before ages were
+        if keys[file] not in memory or (memory[keys[file]] and not memory[keys[file]].get("at") and "posted" not in memory[keys[file]]):   # or read before ages were
             if opened == MOST:
                 break
             opened += 1
@@ -106,6 +106,10 @@ def page(pass_, where, name, read, known, now):
             got = dict(how(read, data, taken).get("gold") or {})
             if got.get("at"):
                 got["at"] = got["at"].isoformat()
+            if not got.get("at"):
+                got.pop("at", None)
+                if got:
+                    got.setdefault("posted", None)       # opened once, and no time could be read
             if got.get("posted"):
                 got["posted"] = [t.isoformat() for t in got["posted"]]
             memory[keys[file]] = got
