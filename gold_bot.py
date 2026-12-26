@@ -49,8 +49,8 @@ BULLION_TRADING_CENTER_URL = "https://ta3weem.com/ar/gold-data-sources/btc"
 DAHABMASR_URL = "https://dahabmasr.com/"
 GOLDADY_URL = "https://goldady.com/ar"
 DOAAH_URL = "https://www.doaah.com/gold-price-egypt/"
-# A source that repeats another one can be counted once: {"copy": "original"}. Doaah counts as its own, also while it equals iSagha.
-COPY_OF: dict[str, str] = {}
+# Doaah often shows iSagha's price: in a run where the two are exactly equal, it is left out of the average. Otherwise it counts.
+COPY_OF: dict[str, str] = {"doaah": "isagha"}
 TROY_OUNCE_GRAMS = 31.1034768
 
 
@@ -3432,8 +3432,8 @@ async def main(output_path: str | Path | None = None) -> None:
                 prev_by_source[pq["source"]] = pq
 
     raw_quotes = [*web_quotes, *normalized_tg_quotes]
-    there = {q.get("source") for q in raw_quotes if q.get("ok") and isinstance(q.get("karat_21"), (int, float))}
-    copies = {name for name, original in COPY_OF.items() if original in there}
+    there = {q.get("source"): round(float(q["karat_21"])) for q in raw_quotes if q.get("ok") and isinstance(q.get("karat_21"), (int, float))}
+    copies = {name for name, original in COPY_OF.items() if name in there and there[name] == there.get(original)}
 
     # Price-only consensus median for outlier exclusion
     all_ok_vals = [
@@ -3497,7 +3497,7 @@ async def main(output_path: str | Path | None = None) -> None:
         if excluded_for_price and not enriched.get("error"):
             enriched["error"] = f"price_outlier:{price_dev_pct:+.2f}%"
         if is_copy and q_ok and not enriched.get("error"):
-            enriched["error"] = f"same_price_as_{COPY_OF[src_name]}_counted_once"
+            enriched["error"] = f"excluded_repeats_{COPY_OF[src_name]}"
         quotes.append(enriched)
         freshness_table.append({
             "source": src_name,
