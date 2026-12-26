@@ -150,6 +150,12 @@ PRICE_POSTS_ONLY = {
     "goldprices10_telegram": "https://t.me/s/goldprices10",
     "sahmmisr_telegram": "https://t.me/s/sahmmisr?q=%D8%B9%D9%8A%D8%A7%D8%B1%2021",
 }
+# Two pages on Facebook, read through a phone that puts pictures of them in Google Drive (phone.py). Needs the secret GDRIVE_KEY.
+# gold2today there and sahmmisr on Telegram are one source: the picture is used first, Telegram when it fails.
+PHONE_PAGES = {
+    "sahmmisr_telegram": ("gold2today", "https://t.me/sahmmisr"),
+    "yousif_facebook": ("yousif", "https://www.facebook.com/Jewelery.Yousif"),
+}
 
 DEFAULT_OUTPUT_PATH = Path("prices.json")
 OUTPUT_PATH = DEFAULT_OUTPUT_PATH
@@ -187,6 +193,7 @@ MAX_QUOTE_AGE_HOURS_BY_SOURCE: dict[str, float] = {
     "elmanahri_telegram": 24.0,
     "goldprices10_telegram": 24.0,
     "sahmmisr_telegram": 24.0,
+    "yousif_facebook": 24.0,
 }
 FRESHNESS_HALF_LIFE_HOURS = 6.0
 MIN_FRESHNESS_WEIGHT = 0.25
@@ -2670,6 +2677,35 @@ def _gold2today_card_21k(raw: bytes) -> float | None:
         _safe_unlink(path)
 
 
+PHONE_MEMORY: dict[str, Any] = {}         # what stood in the phone's last pictures, saved in prices.json (which is locked)
+PHONE_QUOTES: dict[str, dict[str, Any]] = {}
+
+
+def _read_phone(previous: Any) -> None:
+    """Fills PHONE_QUOTES with the prices in the phone's pictures. Without the secret nothing changes."""
+    import phone
+    import table_reader
+
+    PHONE_QUOTES.clear()
+    PHONE_MEMORY.clear()
+    if not phone.ready():
+        return
+    saved = previous.get("phone_memory") if isinstance(previous, dict) else None
+    known = {k: dict(v) for k, v in saved.items() if isinstance(v, dict)} if isinstance(saved, dict) else {}
+    now = datetime.now(timezone.utc)
+    found = phone.prices(table_reader.picture_prices, known, now)
+    PHONE_MEMORY.update(known)
+    for name, (page, url) in PHONE_PAGES.items():
+        price, problem = found[page]
+        if price and (now - price["at"]).total_seconds() > MAX_QUOTE_AGE_HOURS_BY_SOURCE[name] * 3600:
+            price, problem = None, "no_price_post"
+        logger.info("[%s:phone] %s", name, "21K = %.2f" % price["pay"] if price else problem)
+        PHONE_QUOTES[name] = {
+            "source": name, "url": url, "karat_21": round(float(price["pay"]), 2) if price else None, "tg_extract_origin": "phone_picture",
+            "tg_price_side": "higher_of_pair", "price_updated_at": price["at"].isoformat() if price else None, "ok": bool(price), "error": None if price else problem,
+        }
+
+
 def _fetch_price_posts_only(cfg: TelegramSourceConfig) -> dict[str, Any]:
     """The newest price post of a PRICE_POSTS_ONLY channel; every other post is skipped. Each picture is opened once."""
     quote = {"source": cfg.name, "url": cfg.url, "tg_channel": cfg.entity, "karat_21": None, "ok": False, "error": "no_price_post"}
@@ -2758,6 +2794,8 @@ async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> li
     async def _try_public(cfg: TelegramSourceConfig) -> tuple[str, dict[str, Any] | None]:
         if cfg.name == "elamana_telegram":
             return cfg.name, {"_preview_diag": {"reason": "skipped_private_group"}}
+        if PHONE_QUOTES.get(cfg.name, {}).get("ok"):
+            return cfg.name, {**PHONE_QUOTES[cfg.name], "tg_channel": cfg.entity}
         if cfg.name in PRICE_POSTS_ONLY:
             try:
                 return cfg.name, await asyncio.wait_for(asyncio.to_thread(_fetch_price_posts_only, cfg), timeout=20)
@@ -3218,6 +3256,11 @@ async def main(output_path: str | Path | None = None) -> None:
     previous = _load_previous_prices(target_path)
     _load_pictures(previous)
 
+    try:                                             # before the others: reading pictures keeps this machine busy for some seconds
+        await asyncio.wait_for(asyncio.to_thread(_read_phone, previous), timeout=60)
+    except Exception as exc:
+        logger.warning("[phone] %s", type(exc).__name__)
+
     global_ref = await asyncio.to_thread(_fetch_global_expected_21k)
     expected_21k: float | None = global_ref.get("expected_21k") if global_ref.get("ok") else None
 
@@ -3267,6 +3310,7 @@ async def main(output_path: str | Path | None = None) -> None:
             {"source": cfg.name, "url": cfg.url, "tg_channel": cfg.entity, "karat_21": None, "ok": False, "error": err}
             for cfg in TELEGRAM_SOURCES
         ]
+    tg_quotes += [dict(q) for name, q in PHONE_QUOTES.items() if name not in {cfg.name for cfg in TELEGRAM_SOURCES}]
 
     cache_val, cache_fresh = _get_fresh_cache_anchor(previous)
     raw_web_vals = [
@@ -3497,6 +3541,7 @@ async def main(output_path: str | Path | None = None) -> None:
         "freshness_table": freshness_table,
         "debug_quotes": quotes,
         "picture_memory": _saved_pictures(),
+        "phone_memory": dict(PHONE_MEMORY),
     }
 
     target_path.write_text(

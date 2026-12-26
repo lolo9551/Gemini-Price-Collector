@@ -65,6 +65,7 @@ jobs:
           ENABLE_SCREENSHOT_OCR: "1"
           DEBUG_SNIPPETS: "1"
           SKIP_SOURCES: ${{ inputs.skip }}
+          GDRIVE_KEY: ${{ secrets.GDRIVE_KEY }}
           PRICE_PASSWORD: ${{ secrets.PRICE_PASSWORD }}
         run: |
           python -m py_compile gold_bot.py

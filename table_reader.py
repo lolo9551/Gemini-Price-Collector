@@ -2,7 +2,10 @@
 Copied unchanged from collector.py of gold-test, so that both bots read the same picture in the same way.
 A price is taken only when the three lines fit each other to 2 EGP."""
 import io, re, statistics
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
+CAIRO = ZoneInfo("Africa/Cairo")
 LIMITS = {                        # sensible range, distance from the middle, buy-sell gap
     "gold":   {"low": 2000, "high": 30000, "far": 0.015, "gap": 0.03, "digits": 0},
     "silver": {"low": 20,   "high": 1000,  "far": 0.04,  "gap": 0.08, "digits": 2},
@@ -46,6 +49,44 @@ SHAPES = {                        # digit, width/height, how full each small squ
         ("8", 0.687, "01489986100799999981499511599469920029944996005992189976995001799995000389899960399712899489910019989970000899899412499639999999810168997510"),
         ("9", 0.67, "01588985001899999970699422699489800019979960000899998000089979962369992899999999015776389800000008960000004993233234997049999997101699974000"),
     ],
+    # the two designs of Yousif: dark digits on white, and thick white digits on black
+    "yousif": [
+        ("0", 0.638, "00379974000599999950199822899148950049957992002997899200199899920019999991001999899200199869930028974995004994199822899105999998500037997300"),
+        ("1", 0.442, "00000199990000289999002799999968999999999998449999852003999900000399990000039999000003999900000399990000039999000003999900000399990000039999"),
+        ("2", 0.649, "00479984100699999981389833699668820009971330000997000000598400000499910000598930000699820000699820000699810000299975555569999999989888888888"),
+        ("3", 0.655, "01689975001798799930379423887146900068930000018881000057983000019743000001348782000000399500000006987770001796398633896317697589300045941500"),
+        ("4", 0.7, "00000499200000199920000079992000049999200029969920007963992004981399202993039920698224994299999999999999999999111113993100000399200000029920"),
+        ("5", 0.652, "03999999910699999991079944444009960000000995454000199999994039996699921460004996000000099900000009997990002996499723899208999999600148997300"),
+        ("6", 0.647, "00268985100499999980199832699349930005427990000000899489962099999999819996104995899200089879910008994994000998199842699405999999700036898410"),
+        ("7", 0.66, "99999999999999999999666666899600000199600000089910000029950000008980000003995000000799000000199500000059930000007990000000999000000099900000"),
+        ("8", 0.631, "01478873000699999960399722899259920049944993004992089966996001899997101898668981799200299699800008989990000898699600699618999999800148998410"),
+        ("9", 0.625, "00579963000899999950499433899179900039959990000998799000199949930169990899799999014998499900000009964660003994299735899008999999300147975100"),
+    ],
+    "yousif white": [
+        ("0", 0.874, "00379983000399999940189977999149990089956996006997899600699999950059999995005999899600699869960069964998008994199966999104999999300048997300"),
+        ("1", 0.773, "00059991000169999200699999910099999991008738999100100899910000089991000008999100000899910000089991000009999100666999976689999999996988888888"),
+        ("2", 0.891, "00379985100799999991399977999669950189981362007999000002999600001899920001899950002899930002899920002899931221799999999989999999998998888887"),
+        ("3", 0.848, "00379975000599999970299857999426840099950010019994000258997000049999100003699992000001899713400069998993008998599967999517999999710047996400"),
+        ("4", 0.955, "00001999400000699950000499995000189999500059869950029926995008940699504970069950897558998599999999998888899998000007995000000799400000079940"),
+        ("5", 0.897, "07999999940799999994099988888309970000000996266400299899997039998999941475018998000000699900200069998994019996699968999317999999400047886200"),
+        ("6", 0.87, "00168985000289999970079975899439980035316996000000899559983099999999929999549997999600599979950039995997005998299965999404999999700047998500"),
+        ("7", 0.891, "99999999999999999998999999999600000199930000089970000059981000019995000006999100001999600000699940000079992000019999000005999900000699980000"),
+        ("8", 0.91, "00488986100599999981299832799549970049963998206995089987997101999999200699899992699702899789930049999994004998699844899627999999600168997400"),
+        ("9", 0.886, "01599995001799999950599834999289960079959994006999999600799969997799992999999999026663699700000069950233019992289836998008999998100279996200"),
+    ],
+    # the date and time under the card of "Gold 2 Today" (its 9 is the 6 turned around: no picture with a 9 was at hand)
+    "time": [
+        ("0", 0.735, "01599995100899999980399733899379920029968990000997898000089899700007999970000799898000089889800009977992002996399855899307999999700057997400"),
+        ("1", 0.496, "00002589960026999999379999999989996699993651019999000001999900000199990000019999000001999900000199990000019999000001999900000199990000018998"),
+        ("2", 0.665, "58999996208999999980333335899600000049970000003997000001799300000599800000499820000499810000599720000599800000599931232099999999989999999998"),
+        ("3", 0.662, "58999997208999999981233334899400000059960000006994003336997003999999300289999961000001699600000039980000004998564346999699999999815679997510"),
+        ("4", 0.757, "00089800000039960000006993000000896000000399400000079900244009970069803994007980699100798089966699949999999999566666999600000089800000008980"),
+        ("5", 0.685, "49999999945999999995698656445269600000006960000000698666651079999999936996668997000000289900000007990000002898564335899599999999604667997510"),
+        ("6", 0.719, "00489999820499999993299843333169910000007970000000898678751089999999938996447996896000089879700007996981000898299843799503999999800036997500"),
+        ("7", 0.655, "89999999989999999999566666899900000049960000017991000005996000000899300000499700000199920000049970000007995000005997100000899400000077810000"),
+        ("8", 0.757, "03799997202999999991599633699669900009966992002996299833899206999999601899669970699300399699900008989970000899799733799619999999910268998620"),
+        ("9", 0.719, "00579963000899999930599734899289800018969970000797898000069869974469983999999998015787689800000007970000001996133334899239999999402899998400"),
+    ],
 }
 
 
@@ -59,6 +100,12 @@ def two_sides(prices):
         return None
     pay, get = max(prices), min(prices)
     return {"pay": pay, "get": get if get < pay else None}
+
+
+def karats(price, k):
+    """Keeps what a page shows for each karat beside its 21K price, for the log of all karats (karats.py): {"24": [pay, get], ...}.
+    get is None where only one price is shown. Nothing is calculated."""
+    return dict(price, k={str(n): [max(k[n]), min(k[n]) if min(k[n]) < max(k[n]) else None] for n in (24, 21, 18) if k.get(n)})
 
 
 def fit_exactly(k):
@@ -122,8 +169,8 @@ def digit(blob, width, kind):
 
 def rows_of_numbers(mask, width, height, kind):
     """Every line of the picture as [(left, number), ...] from left to right."""
-    all_blobs = blobs(mask, width, height)
-    tall = [b for b in all_blobs if 0.015 * width < b[3] - b[1] < 0.08 * width and b[2] - b[0] < b[3] - b[1]]
+    all_blobs, wide = blobs(mask, width, height), 1.25 if kind == "yousif white" else 1
+    tall = [b for b in all_blobs if 0.015 * width < b[3] - b[1] < 0.08 * width and b[2] - b[0] < (b[3] - b[1]) * wide]
     small = [b for b in all_blobs if b[3] - b[1] <= 0.02 * width and b[2] - b[0] <= 0.02 * width]
     lines = []
     for b in sorted(tall, key=lambda b: (b[1] + b[3]) / 2):
@@ -168,16 +215,16 @@ def table_prices(numbers, single=False, card=False):
         gold = [(y, ns[0]) for y, ns in gold if len(ns) == 1]
         for (_, a), (_, b), (_, c) in zip(gold, gold[1:], gold[2:]):
             if abs(b * 24 / 21 - a) <= 2 and abs(b * 18 / 21 - c) <= 2:
-                return {"gold": {"pay": b, "get": None}}
+                return {"gold": karats({"pay": b, "get": None}, {24: [a], 21: [b], 18: [c]})}
         return {}
     gold = [(y, ns) for y, ns in gold if len(ns) == 2]
     if card:                             # the card of "Gold 2 Today" has its lines in the order 21, 18, 24
-        return next(({"gold": two_sides(b)} for (_, b), (_, c), (_, a) in zip(gold, gold[1:], gold[2:])
+        return next(({"gold": karats(two_sides(b), {24: a, 21: b, 18: c})} for (_, b), (_, c), (_, a) in zip(gold, gold[1:], gold[2:])
                      if fit_exactly({21: b, 18: c, 24: a}) and 0 < b[1] / b[0] - 1 < LIMITS["gold"]["gap"]), {})
     for (_, a), (_, b), (last, c) in zip(gold, gold[1:], gold[2:]):
         if all(abs(n * 24 / 21 - x) <= 2 and abs(n * 18 / 21 - z) <= 2 for x, n, z in zip(a, b, c)) \
                 and 0 < b[1] / b[0] - 1 < LIMITS["gold"]["gap"]:
-            out = {"gold": two_sides(b)}
+            out = {"gold": karats(two_sides(b), {24: a, 21: b, 18: c})}
             s = next((sorted(ns) for y, ns in lines if y > last and len(ns) == 2), [])
             if s and all(in_range("silver", x) for x in s) and 0 < s[1] / s[0] - 1 < LIMITS["silver"]["gap"]:
                 out["silver"] = two_sides(s)
@@ -185,11 +232,42 @@ def table_prices(numbers, single=False, card=False):
     return {}
 
 
-def picture_prices(data, single=False, card=False):
-    """The 24K, 21K and 18K lines must fit each other, else nothing is taken."""
+def card_time(img, y, seen):
+    """The time printed under the card of "Gold 2 Today": السبت 26 ديسمبر 2026 - 6:47 مساء. y: its 21K line, seen: when the picture was
+    taken. None when it cannot be read. The day must fit, and the hour is the last one before the picture was taken."""
     from PIL import Image
-    img = Image.open(io.BytesIO(data)).convert("RGB")
-    img = img.resize((WIDE, round(img.height * WIDE / img.width)), Image.LANCZOS)
+    one = img.width / 1080                   # the card is as wide as the phone's screen, so everything stands at fixed places
+    box = [round(n * one) for n in (150, y / one + 777, 950, y / one + 837)]
+    if box[3] > img.height:
+        return None
+    raw = img.crop(box).resize((1600, 120), Image.LANCZOS).tobytes()
+    here = seen.astimezone(CAIRO)
+    for dark in (95, 75, 120):
+        line = sorted(blobs(bytearray(r < dark and g < dark and b < dark for r, g, b in zip(raw[::3], raw[1::3], raw[2::3])), 1600, 120))
+        text = ""
+        for b in line:
+            w, h, mid = b[2] - b[0], b[3] - b[1], (b[1] + b[3]) / 2
+            if 30 <= h <= 44 and 12 <= w <= 34 and 60 < mid < 80:
+                text += digit(b, 1600, "time")
+            elif 5 <= h <= 11 and 5 <= w <= 11 and 58 < mid < 92:
+                text += "."                  # the two dots between hour and minutes
+            elif h <= 9 and 11 <= w <= 22 and 66 < mid < 82:
+                text += "-"
+        found = re.search(r"(?<!\d)(1[0-2]|[1-9])\.\.([0-5]\d)-(20\d\d)\D*([0-3]\d)(?!\d)", text)
+        if found:
+            hour, minute, year, day = map(int, found.groups())
+            times = [datetime(d.year, d.month, d.day, hour % 12 + half, minute, tzinfo=CAIRO)
+                     for d in (here - timedelta(days=n) for n in range(40)) for half in (12, 0) if (d.year, d.day) == (year, day)]
+            return next((t.astimezone(timezone.utc) for t in times if t <= seen + timedelta(minutes=3)), None)
+    return None
+
+
+def picture_prices(data, single=False, card=False, yousif=False, seen=None):
+    """The 24K, 21K and 18K lines must fit each other, else nothing is taken. seen: when the phone took this picture of the
+    card, to read the time on it too."""
+    from PIL import Image
+    whole = Image.open(io.BytesIO(data)).convert("RGB")
+    img = whole.resize((WIDE, round(whole.height * WIDE / whole.width)), Image.LANCZOS)
     w, h = img.size
     if not 0.4 < w / h < 2.5:
         return {}
@@ -197,7 +275,10 @@ def picture_prices(data, single=False, card=False):
     px = list(zip(raw[::3], raw[1::3], raw[2::3]))
     color = [bytearray((r > 120 and g < 95 and b < 95) or (r < 95 and 75 < g < 170 and b < 120) for r, g, b in px)]
     black = (bytearray(r < dark and g < dark and b < dark for r, g, b in px) for dark in (125, 100, 150, 80, 60, 170))
-    for kind, looks in ((("single", black),) if single else (("black", black),) if card else (("color", color), ("black", black))):
+    if yousif:
+        near = (bytearray(r < dark and g < dark and b < dark for r, g, b in px) for dark in (110, 90, 130, 70))
+        white = (bytearray(r > light and g > light and b > light for r, g, b in px) for light in (190, 170, 210, 150))
+    for kind, looks in ((("yousif", near), ("yousif white", white)) if yousif else (("single", black),) if single else (("black", black),) if card else (("color", color), ("black", black))):
         spots = []                           # [line, left, numbers read there so far]
         for mask in looks:
             for y, row in rows_of_numbers(mask, w, h, kind):
@@ -206,7 +287,13 @@ def picture_prices(data, single=False, card=False):
                     if not spot:
                         spots.append(spot := [y, x, []])
                     spot[2].append(n)
+            if yousif:                       # a Story shows an old picture, smaller than a post: its first column stands further to the right
+                spots = [s for s in spots if any(abs(s[0] - o[0]) < 10 and o[1] < 0.13 * w for o in spots)]
             found = table_prices([(y, x, statistics.mode(ns)) for y, x, ns in spots], single, card)
+            if found and seen:
+                pay, get = found["gold"]["pay"], found["gold"]["get"]
+                y = min(a[0] for a in spots for b in spots if abs(a[0] - b[0]) < 10 and statistics.mode(a[2]) == pay and statistics.mode(b[2]) == get)
+                found["gold"]["at"] = card_time(whole, y * whole.width / WIDE, seen)
             if found:
                 return found
     return {}
