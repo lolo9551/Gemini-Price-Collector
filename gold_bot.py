@@ -48,6 +48,9 @@ DAHABZAMAN_URL = "https://dahabzaman.eg/en/gold-prices#price-history"
 BULLION_TRADING_CENTER_URL = "https://ta3weem.com/ar/gold-data-sources/btc"
 DAHABMASR_URL = "https://dahabmasr.com/"
 GOLDADY_URL = "https://goldady.com/ar"
+DOAAH_URL = "https://www.doaah.com/gold-price-egypt/"
+# Doaah repeats iSagha's price (the same to the pound on six days): it counts only when iSagha is missing.
+COPY_OF = {"doaah": "isagha"}
 TROY_OUNCE_GRAMS = 31.1034768
 
 
@@ -190,6 +193,7 @@ MAX_QUOTE_AGE_HOURS_BY_SOURCE: dict[str, float] = {
     "bulliontradingcenter": 12.0,
     "dahabmasr": 12.0,
     "goldady": 12.0,
+    "doaah": 12.0,
     "elmanahri_telegram": 24.0,
     "goldprices10_telegram": 24.0,
     "sahmmisr_telegram": 24.0,
@@ -1038,6 +1042,35 @@ def fetch_bulliontradingcenter(expected_21k: float | None = None) -> dict[str, A
         logger.warning("[bulliontradingcenter] fetch error: %s", err_txt)
         return {"source": "bulliontradingcenter", "url": BULLION_TRADING_CENTER_URL, "karat_21": None, "ok": False, "error": err_txt}
 fetch_dahabmasr = _make_web_fetcher("dahabmasr", DAHABMASR_URL, allow_loose=True)
+
+
+def _extract_doaah_21k(html: str) -> tuple[float | None, str | None]:
+    """The first table: a row for each karat, what the shop pays and what it asks. And the time of its last update."""
+    table = re.search(r"<table.*?</table>", html or "", re.S)
+    when = re.search(r"<time[^>]*?datetime=[\"']?(20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d)", html or "")
+    rows: dict[int, tuple[float, float]] = {}
+    for row in re.findall(r"<tr.*?</tr>", table[0], re.S) if table else []:
+        name = re.search(r"عيار (24|21)(?!\d)", _normalize_digits(_strip_tags(row)))
+        two = [float(x.replace(",", "")) for x in re.findall(r"\d,\d{3}(?:\.\d+)?", _normalize_digits(row))][:2]
+        if name and len(two) == 2:
+            rows.setdefault(int(name[1]), (two[0], two[1]))
+    val = _checked_21k(rows)
+    return val, datetime.fromisoformat(when[1]).astimezone(timezone.utc).isoformat() if when and val is not None else None
+
+
+def fetch_doaah(expected_21k: float | None = None) -> dict[str, Any]:
+    try:
+        req = urllib.request.Request(DOAAH_URL, headers={"User-Agent": "433/1.0"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            val, ts = _extract_doaah_21k(resp.read().decode("utf-8", errors="ignore"))
+        if val is not None:
+            logger.info("[doaah] extracted 21K = %.2f (page time %s)", val, ts)
+            return {"source": "doaah", "url": DOAAH_URL, "karat_21": val, "price_updated_at": ts, "ok": True, "error": None}
+        return {"source": "doaah", "url": DOAAH_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
+    except Exception as exc:
+        err_txt = _fmt_exc(exc)
+        logger.warning("[doaah] fetch error: %s", err_txt)
+        return {"source": "doaah", "url": DOAAH_URL, "karat_21": None, "ok": False, "error": err_txt}
 
 
 def fetch_goldady(expected_21k: float | None = None) -> dict[str, Any]:
@@ -2089,6 +2122,7 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None, previou
         _safe_btc(),
         _safe_web_with_pw("dahabmasr", DAHABMASR_URL, fetch_dahabmasr),
         _safe_goldady(lambda: _safe_web_with_pw("goldady", GOLDADY_URL, fetch_goldady)),
+        asyncio.wait_for(asyncio.to_thread(fetch_doaah, expected_21k), timeout=25),
         return_exceptions=True,
     )
     defaults = [
@@ -2105,6 +2139,7 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None, previou
         ("bulliontradingcenter", BULLION_TRADING_CENTER_URL),
         ("dahabmasr", DAHABMASR_URL),
         ("goldady", GOLDADY_URL),
+        ("doaah", DOAAH_URL),
     ]
     out: list[dict[str, Any]] = []
     for (name, url), item in zip(defaults, gathered):
@@ -3290,6 +3325,7 @@ async def main(output_path: str | Path | None = None) -> None:
             {"source": "bulliontradingcenter", "url": BULLION_TRADING_CENTER_URL, "karat_21": None, "ok": False, "error": err},
             {"source": "dahabmasr", "url": DAHABMASR_URL, "karat_21": None, "ok": False, "error": err},
             {"source": "goldady", "url": GOLDADY_URL, "karat_21": None, "ok": False, "error": err},
+            {"source": "doaah", "url": DOAAH_URL, "karat_21": None, "ok": False, "error": err},
         ]
 
     for i, q in enumerate(web_quotes):
@@ -3396,12 +3432,14 @@ async def main(output_path: str | Path | None = None) -> None:
                 prev_by_source[pq["source"]] = pq
 
     raw_quotes = [*web_quotes, *normalized_tg_quotes]
+    there = {q.get("source") for q in raw_quotes if q.get("ok") and isinstance(q.get("karat_21"), (int, float))}
+    copies = {name for name, original in COPY_OF.items() if original in there}
 
     # Price-only consensus median for outlier exclusion
     all_ok_vals = [
         float(q["karat_21"])
         for q in raw_quotes
-        if bool(q.get("ok")) and isinstance(q.get("karat_21"), (int, float)) and float(q["karat_21"]) > 0
+        if bool(q.get("ok")) and isinstance(q.get("karat_21"), (int, float)) and float(q["karat_21"]) > 0 and q.get("source") not in copies
     ]
     if len(all_ok_vals) >= 3:
         price_consensus = statistics.median(all_ok_vals)
@@ -3445,7 +3483,8 @@ async def main(output_path: str | Path | None = None) -> None:
                 excluded_for_emergency = True
                 emergency_outlier_sources.append(src_name)
 
-        eff_weight = 1.0 if (q_ok and not excluded_for_price) else 0.0
+        is_copy = src_name in copies
+        eff_weight = 1.0 if (q_ok and not excluded_for_price and not is_copy) else 0.0
         enriched = {
             **q,
             **fresh_meta,
@@ -3457,6 +3496,8 @@ async def main(output_path: str | Path | None = None) -> None:
         }
         if excluded_for_price and not enriched.get("error"):
             enriched["error"] = f"price_outlier:{price_dev_pct:+.2f}%"
+        if is_copy and q_ok and not enriched.get("error"):
+            enriched["error"] = f"same_price_as_{COPY_OF[src_name]}_counted_once"
         quotes.append(enriched)
         freshness_table.append({
             "source": src_name,
@@ -3473,9 +3514,9 @@ async def main(output_path: str | Path | None = None) -> None:
             "freshness_weight": 1.0 if q_ok else 0.0,
             "timestamp_source": fresh_meta["timestamp_source"],
         })
-        if q_ok and not excluded_for_price and val_f is not None:
+        if q_ok and not excluded_for_price and not is_copy and val_f is not None:
             valid_vals.append(val_f)
-        if q_ok and not excluded_for_emergency and val_f is not None:
+        if q_ok and not excluded_for_emergency and not is_copy and val_f is not None:
             emergency_vals.append(val_f)
 
     used_emergency_band = False
@@ -3483,7 +3524,7 @@ async def main(output_path: str | Path | None = None) -> None:
         valid_vals = emergency_vals
         used_emergency_band = True
         for item in quotes:
-            if item.get("ok") and not item.get("excluded_due_to_emergency_price"):
+            if item.get("ok") and not item.get("excluded_due_to_emergency_price") and item.get("source") not in copies:
                 item["excluded_due_to_price"] = False
                 item["effective_weight"] = 1.0
 
