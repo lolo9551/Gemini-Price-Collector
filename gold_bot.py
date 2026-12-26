@@ -49,8 +49,10 @@ BULLION_TRADING_CENTER_URL = "https://ta3weem.com/ar/gold-data-sources/btc"
 DAHABMASR_URL = "https://dahabmasr.com/"
 GOLDADY_URL = "https://goldady.com/ar"
 DOAAH_URL = "https://www.doaah.com/gold-price-egypt/"
-# Doaah often shows iSagha's price: in a run where the two are exactly equal, it is left out of the average. Otherwise it counts.
-COPY_OF: dict[str, str] = {"doaah": "isagha"}
+# Insta Dahab: allowed by its owners on 26 Dec 2026 for research only. WHEN THEY ASK TO STOP, TAKE IT OUT AT ONCE (delete every "instadahab").
+INSTADAHAB_URL = "https://instadahab.com/eg/gold-price"
+# These often show another source's price: in a run where the two are exactly equal, the first is left out of the average. Otherwise it counts.
+COPY_OF: dict[str, str] = {"doaah": "isagha", "instadahab": "goldbullioneg"}
 TROY_OUNCE_GRAMS = 31.1034768
 
 
@@ -194,6 +196,7 @@ MAX_QUOTE_AGE_HOURS_BY_SOURCE: dict[str, float] = {
     "dahabmasr": 12.0,
     "goldady": 12.0,
     "doaah": 12.0,
+    "instadahab": 12.0,
     "elmanahri_telegram": 24.0,
     "goldprices10_telegram": 24.0,
     "sahmmisr_telegram": 24.0,
@@ -1044,10 +1047,10 @@ def fetch_bulliontradingcenter(expected_21k: float | None = None) -> dict[str, A
 fetch_dahabmasr = _make_web_fetcher("dahabmasr", DAHABMASR_URL, allow_loose=True)
 
 
-def _extract_doaah_21k(html: str) -> tuple[float | None, str | None]:
-    """The first table: a row for each karat, what the shop pays and what it asks. And the time of its last update."""
+def _extract_first_table_21k(html: str) -> tuple[float | None, str | None]:
+    """Doaah and Insta Dahab, the first table: a row for each karat, what the shop pays and what it asks. And the time of its last update."""
     table = re.search(r"<table.*?</table>", html or "", re.S)
-    when = re.search(r"<time[^>]*?datetime=[\"']?(20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d)", html or "")
+    when = re.search(r"<time[^>]*?datetime=[\"']?(20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?(Z|[+-]\d\d:\d\d)", html or "", re.I)
     rows: dict[int, tuple[float, float]] = {}
     for row in re.findall(r"<tr.*?</tr>", table[0], re.S) if table else []:
         name = re.search(r"عيار (24|21)(?!\d)", _normalize_digits(_strip_tags(row)))
@@ -1055,22 +1058,22 @@ def _extract_doaah_21k(html: str) -> tuple[float | None, str | None]:
         if name and len(two) == 2:
             rows.setdefault(int(name[1]), (two[0], two[1]))
     val = _checked_21k(rows)
-    return val, datetime.fromisoformat(when[1]).astimezone(timezone.utc).isoformat() if when and val is not None else None
+    return val, datetime.fromisoformat(when[1] + when[2].replace("Z", "+00:00")).astimezone(timezone.utc).isoformat() if when and val is not None else None
 
 
-def fetch_doaah(expected_21k: float | None = None) -> dict[str, Any]:
+def fetch_first_table(source: str, url: str) -> dict[str, Any]:
     try:
-        req = urllib.request.Request(DOAAH_URL, headers={"User-Agent": "433/1.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "433/1.0"})
         with urllib.request.urlopen(req, timeout=15) as resp:
-            val, ts = _extract_doaah_21k(resp.read().decode("utf-8", errors="ignore"))
+            val, ts = _extract_first_table_21k(resp.read().decode("utf-8", errors="ignore"))
         if val is not None:
-            logger.info("[doaah] extracted 21K = %.2f (page time %s)", val, ts)
-            return {"source": "doaah", "url": DOAAH_URL, "karat_21": val, "price_updated_at": ts, "ok": True, "error": None}
-        return {"source": "doaah", "url": DOAAH_URL, "karat_21": None, "ok": False, "error": "21k_not_found"}
+            logger.info("[%s] extracted 21K = %.2f (page time %s)", source, val, ts)
+            return {"source": source, "url": url, "karat_21": val, "price_updated_at": ts, "ok": True, "error": None}
+        return {"source": source, "url": url, "karat_21": None, "ok": False, "error": "21k_not_found"}
     except Exception as exc:
         err_txt = _fmt_exc(exc)
-        logger.warning("[doaah] fetch error: %s", err_txt)
-        return {"source": "doaah", "url": DOAAH_URL, "karat_21": None, "ok": False, "error": err_txt}
+        logger.warning("[%s] fetch error: %s", source, err_txt)
+        return {"source": source, "url": url, "karat_21": None, "ok": False, "error": err_txt}
 
 
 def fetch_goldady(expected_21k: float | None = None) -> dict[str, Any]:
@@ -2122,7 +2125,8 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None, previou
         _safe_btc(),
         _safe_web_with_pw("dahabmasr", DAHABMASR_URL, fetch_dahabmasr),
         _safe_goldady(lambda: _safe_web_with_pw("goldady", GOLDADY_URL, fetch_goldady)),
-        asyncio.wait_for(asyncio.to_thread(fetch_doaah, expected_21k), timeout=25),
+        asyncio.wait_for(asyncio.to_thread(fetch_first_table, "doaah", DOAAH_URL), timeout=25),
+        asyncio.wait_for(asyncio.to_thread(fetch_first_table, "instadahab", INSTADAHAB_URL), timeout=25),
         return_exceptions=True,
     )
     defaults = [
@@ -2140,6 +2144,7 @@ async def _fetch_web_sources_isolated(expected_21k: float | None = None, previou
         ("dahabmasr", DAHABMASR_URL),
         ("goldady", GOLDADY_URL),
         ("doaah", DOAAH_URL),
+        ("instadahab", INSTADAHAB_URL),
     ]
     out: list[dict[str, Any]] = []
     for (name, url), item in zip(defaults, gathered):
@@ -3326,6 +3331,7 @@ async def main(output_path: str | Path | None = None) -> None:
             {"source": "dahabmasr", "url": DAHABMASR_URL, "karat_21": None, "ok": False, "error": err},
             {"source": "goldady", "url": GOLDADY_URL, "karat_21": None, "ok": False, "error": err},
             {"source": "doaah", "url": DOAAH_URL, "karat_21": None, "ok": False, "error": err},
+            {"source": "instadahab", "url": INSTADAHAB_URL, "karat_21": None, "ok": False, "error": err},
         ]
 
     for i, q in enumerate(web_quotes):
