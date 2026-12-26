@@ -18,7 +18,7 @@ DRIVE_URL = "https://www.googleapis.com/drive/v3/files"
 FOLDER = "Gold page"
 PAGES = {                              # the folder inside it, how many pictures back, when the phone counts as silent, how to read a picture
     "gold2today": (None, 6, timedelta(minutes=90), lambda read, data, taken: read(data, card=True, seen=taken)),
-    "yousif": ("Yousif", 12, timedelta(hours=15), lambda read, data, taken: read(data, yousif=True)),
+    "yousif": ("Yousif", 12, timedelta(hours=15), lambda read, data, taken: read(data, yousif=True, seen=taken)),
 }
 NIGHT = timedelta(minutes=165)         # the phone is not silent before this, from 11 at night to 10 in the morning
 MOST = 5                               # new pictures opened for one page in one run
@@ -84,8 +84,9 @@ def folder(pass_, name, inside=None):
 
 
 def page(pass_, where, name, read, known, now):
-    """{pay, get, k, at, seen}: the newest price of one page. at: the time on the card. Where no time can be read, a price counts from
-    the first picture in a row that showed it. seen: when the newest readable picture was taken."""
+    """{pay, get, k, at, seen}: the newest price of one page. at: the time on the card, or worked out from the age that Facebook shows
+    ("6h"): each picture in a row with this price narrows it down. Where no time can be read, a price counts from the first picture in a
+    row that showed it. seen: when the newest readable picture was taken."""
     inside, back, silent, how = PAGES[name]
     if not 10 <= now.astimezone(ZoneInfo("Africa/Cairo")).hour < 23:
         silent = max(silent, NIGHT)
@@ -94,10 +95,10 @@ def page(pass_, where, name, read, known, now):
         raise Trouble("the phone has sent no picture yet")
     if now - pictures[0][0] > silent:
         raise Trouble(f"the phone has sent no new picture for {(now - pictures[0][0]).total_seconds() / 3600:.0f} hours")
-    memory, price, opened = known.setdefault(name, {}), None, 0
+    memory, price, opened, posted = known.setdefault(name, {}), None, 0, None
     keys = {file: hashlib.sha256(file.encode()).hexdigest()[:16] for _, file in pictures}
     for taken, file in pictures:
-        if keys[file] not in memory:
+        if keys[file] not in memory or (name == "yousif" and memory[keys[file]] and "posted" not in memory[keys[file]]):   # or read before ages were
             if opened == MOST:
                 break
             opened += 1
@@ -105,26 +106,32 @@ def page(pass_, where, name, read, known, now):
             got = dict(how(read, data, taken).get("gold") or {})
             if got.get("at"):
                 got["at"] = got["at"].isoformat()
+            if got.get("posted"):
+                got["posted"] = [t.isoformat() for t in got["posted"]]
             memory[keys[file]] = got
         got = memory[keys[file]]
         if not got:                          # no price table in it, or cut off
             continue
+        span = [datetime.fromisoformat(t) for t in got.get("posted") or []]
         if price is None:
-            price = {**got, "seen": taken, "at": datetime.fromisoformat(got["at"]) if got.get("at") else None}
+            price = {**{k: v for k, v in got.items() if k != "posted"}, "seen": taken, "at": datetime.fromisoformat(got["at"]) if got.get("at") else None}
             if price["at"]:
                 break
-            first = taken
+            first, posted = taken, span
         elif (got["pay"], got["get"]) != (price["pay"], price["get"]):
             break
+        elif span and posted and max(span[0], posted[0]) > min(span[1], posted[1]) + timedelta(minutes=2):
+            break                            # the same price in an older post
         else:
             first = taken
+            posted = [max(span[0], posted[0]), min(span[1], posted[1])] if span and posted else posted or span
     for old in set(memory) - set(keys.values()):
         del memory[old]
     if price is None:
         raise Trouble("no price could be read in the last pictures of the phone")
     if now - price["seen"] > silent:
         raise Trouble("the last pictures of the phone show no whole price table")
-    price["at"] = price["at"] or first
+    price["at"] = price["at"] or (posted[0] + (posted[1] - posted[0]) / 2 if posted else first)
     return price
 
 

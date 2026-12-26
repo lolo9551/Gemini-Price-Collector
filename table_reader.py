@@ -87,6 +87,23 @@ SHAPES = {                        # digit, width/height, how full each small squ
         ("8", 0.757, "03799997202999999991599633699669900009966992002996299833899206999999601899669970699300399699900008989970000899799733799619999999910268998620"),
         ("9", 0.719, "00579963000899999930599734899289800018969970000797898000069869974469983999999998015787689800000007970000001996133334899239999999402899998400"),
     ],
+    # the age of a post in the Facebook app on the phone, like "6h" or "26m": the font Roboto
+    "age": [
+        ("0", 0.604, "00469964000598667960396000069469300003988930000099993000009999300000999930000099993000009989300001996930000397296000069405986679600036896400"),
+        ("1", 0.392, "00002335892368999999999643799941000069990000006999000000699900000069990000006999000000699900000069990000006999000000699900000069990000006999"),
+        ("2", 0.673, "01369863000897669950495000099079100006903300000690000000098000000069300000069300000039600000069300000049600000039600000039933333336999999999"),
+        ("3", 0.623, "01368863100698668960494000059346100002960000000295000000278100046898200004669950000000159400000000975600000098593000039508986679600136886410"),
+        ("4", 0.725, "00000189000000089900000039890000019569000006906900004930690000960069000691006900293000690089666689666666668966000000690000000069000000006900"),
+        ("5", 0.615, "06999999930986666662096000000019400000003930000000398999960059833379700210000794000000049600000003996600000496793000079418976689600146986300"),
+        ("6", 0.615, "00034696000059976300059600000029600000005930000000895899961099953349819940000595990000039999100000997930000397296000069403986689600026896400"),
+        ("7", 0.667, "99999999993333333397000000039300000008700000005950000000881000000294000000088000000049400000009910000003950000000781000000495000000088100000"),
+        ("8", 0.604, "00368964100698668980396000069569300003964940000595178310388100799996100697335960594000049699200000999920000099694000049808976679810146996410"),
+        ("9", 0.615, "00469862000797669930594000089199100005959900000396990000039979300005993983124897039999959600033205940000000791000000694000467994000069643000"),
+        ("m", 1.359, "61783048619699949995980299508694008900489100660009900066000990006600099000660009900066000990006600099000660009900066000990006600099000660009"),
+        ("h", 0.556, "99000000009900000000990000000099000000009905999940998733499399500004989910000399990000039999000003999900000399990000039999000003999900000399"),
+        ("d", 0.582, "00000000990000000099000000009900003200990049998399069733489939600001996930000099993000009989300000996930000099296000039904976668990026985256"),
+        ("w", 1.316, "93006600396300660036650088005656028920653703663063390366309319264461910736336370063911936006780095600396006930039600693002930039200093003800"),
+    ],
 }
 
 
@@ -286,9 +303,36 @@ def most(numbers):
     return statistics.mode([n for n in numbers if in_range("gold", n)] or numbers)
 
 
+def post_age(img, y):
+    """How long ago Facebook says a post was made: the "6h" in "AI content . 6h . (globe)" under its name. img: the phone's whole screen,
+    y: a line of the picture in the post. (least, most) as timedelta, or None. The nearest such line above the picture is taken."""
+    one = img.width / 1080
+    box = [round(n * one) for n in (165, 235, 700, y / one)]
+    if box[3] - box[1] < 40 * one:
+        return None
+    part = img.crop(box).resize((535, round((box[3] - box[1]) / one)), 1)
+    raw, (width, height) = part.tobytes(), part.size
+    for dark in (170, 150, 185):
+        all_blobs = [b for b in blobs(bytearray(r < dark and g < dark and b < dark for r, g, b in zip(raw[::3], raw[1::3], raw[2::3])), width, height)
+                     if b[2] - b[0] <= 45 and b[3] - b[1] <= 45]
+        dots = [b for b in all_blobs if b[2] - b[0] <= 8 and b[3] - b[1] <= 8]
+        for dot in sorted(dots, key=lambda b: -b[1]):
+            mid, edge, text = (dot[1] + dot[3]) / 2, dot[0], ""
+            globe = any(8 <= b[0] - dot[2] <= 24 and 26 <= b[2] - b[0] <= 40 and 26 <= b[3] - b[1] <= 40 and abs((b[1] + b[3]) / 2 - mid) < 5 for b in all_blobs)
+            for b in sorted((b for b in all_blobs if b[2] <= dot[0] and b[1] < mid < b[3] and 17 <= b[3] - b[1] <= 32), key=lambda b: -b[2]) if globe else ():
+                if edge - b[2] > (28 if not text else 13):
+                    break
+                text, edge = digit(b, width, "age") + text, b[0]
+            found = re.fullmatch(r"([1-9]\d?)([mhdw])", text)
+            if found:
+                unit = {"m": timedelta(minutes=1), "h": timedelta(hours=1), "d": timedelta(days=1), "w": timedelta(days=7)}[found[2]]
+                return int(found[1]) * unit, (int(found[1]) + 1) * unit
+    return None
+
+
 def picture_prices(data, single=False, card=False, yousif=False, seen=None):
     """The 24K, 21K and 18K lines must fit each other, else nothing is taken. seen: when the phone took this picture of the
-    card, to read the time on it too."""
+    card, to read the time on it too. For Yousif it gives "posted": the earliest and latest time at which the post can have been made."""
     from PIL import Image
     whole = Image.open(io.BytesIO(data)).convert("RGB")
     img = whole.resize((WIDE, round(whole.height * WIDE / whole.width)), Image.LANCZOS)
@@ -314,7 +358,10 @@ def picture_prices(data, single=False, card=False, yousif=False, seen=None):
             if yousif:                       # a Story shows an old picture, smaller than a post: its first column stands further to the right
                 spots = [s for s in spots if any(abs(s[0] - o[0]) < 10 and o[1] < 0.13 * w for o in spots)]
             found = table_prices([(y, x, most(ns)) for y, x, ns in spots], single, card)
-            if found and seen:
+            if found and yousif:
+                age = post_age(whole, min(a[0] for a in spots) * whole.width / WIDE) if seen else None
+                found["gold"]["posted"] = [seen - age[1], seen - age[0]] if age else None
+            elif found and seen:
                 pay, get = found["gold"]["pay"], found["gold"]["get"]
                 y = min(a[0] for a in spots for b in spots if abs(a[0] - b[0]) < 10 and most(a[2]) == pay and most(b[2]) == get)
                 found["gold"]["at"] = card_time(whole, y * whole.width / WIDE, seen)
