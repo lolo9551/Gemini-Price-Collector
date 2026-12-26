@@ -49,8 +49,8 @@ BULLION_TRADING_CENTER_URL = "https://ta3weem.com/ar/gold-data-sources/btc"
 DAHABMASR_URL = "https://dahabmasr.com/"
 GOLDADY_URL = "https://goldady.com/ar"
 DOAAH_URL = "https://www.doaah.com/gold-price-egypt/"
-# Doaah repeats iSagha's price (the same to the pound on six days): it counts only when iSagha is missing.
-COPY_OF = {"doaah": "isagha"}
+# A source that repeats another one can be counted once: {"copy": "original"}. Doaah counts as its own, also while it equals iSagha.
+COPY_OF: dict[str, str] = {}
 TROY_OUNCE_GRAMS = 31.1034768
 
 
