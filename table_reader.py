@@ -167,9 +167,28 @@ def digit(blob, width, kind):
     return d if best < 0.20 and second - best > 0.015 else "?"
 
 
-def rows_of_numbers(mask, width, height, kind):
-    """Every line of the picture as [(left, number), ...] from left to right."""
+def cut_in_two(blob, width, kind):
+    """Two digits that touch each other in a small picture, like the 44 of 6440, cut where they are thinnest. Only if both can then be read."""
+    x0, y0, x1, y1, dots = blob
+    if not 1.05 < (x1 - x0) / (y1 - y0) < 1.75:
+        return []
+    count = [0] * (x1 - x0)
+    for p in dots:
+        count[p % width - x0] += 1
+    a, b = round(len(count) * .4), round(len(count) * .6)
+    cut = x0 + min(range(a, b + 1), key=lambda x: (count[x], abs(x - len(count) / 2)))
+    out = []
+    for part in ([p for p in dots if p % width < cut], [p for p in dots if p % width >= cut]):
+        xs, ys = [p % width for p in part], [p // width for p in part]
+        out.append([min(xs), min(ys), max(xs) + 1, max(ys) + 1, part])
+    return out if all(digit(b, width, kind) != "?" for b in out) else []
+
+
+def rows_of_numbers(mask, width, height, kind, cut=False):
+    """Every line of the picture as [(left, number), ...] from left to right. cut: digits that touch each other are cut apart."""
     all_blobs, wide = blobs(mask, width, height), 1.25 if kind == "yousif white" else 1
+    if cut:
+        all_blobs += [half for b in all_blobs if 0.015 * width < b[3] - b[1] < 0.08 * width for half in cut_in_two(b, width, kind)]
     tall = [b for b in all_blobs if 0.015 * width < b[3] - b[1] < 0.08 * width and b[2] - b[0] < (b[3] - b[1]) * wide]
     small = [b for b in all_blobs if b[3] - b[1] <= 0.02 * width and b[2] - b[0] <= 0.02 * width]
     lines = []
@@ -262,6 +281,11 @@ def card_time(img, y, seen):
     return None
 
 
+def most(numbers):
+    """What was read most often at one spot. Half a number (64 of 6411) never outvotes a whole gold price."""
+    return statistics.mode([n for n in numbers if in_range("gold", n)] or numbers)
+
+
 def picture_prices(data, single=False, card=False, yousif=False, seen=None):
     """The 24K, 21K and 18K lines must fit each other, else nothing is taken. seen: when the phone took this picture of the
     card, to read the time on it too."""
@@ -281,7 +305,7 @@ def picture_prices(data, single=False, card=False, yousif=False, seen=None):
     for kind, looks in ((("yousif", near), ("yousif white", white)) if yousif else (("single", black),) if single else (("black", black),) if card else (("color", color), ("black", black))):
         spots = []                           # [line, left, numbers read there so far]
         for mask in looks:
-            for y, row in rows_of_numbers(mask, w, h, kind):
+            for y, row in rows_of_numbers(mask, w, h, kind, card):
                 for x, n in row:
                     spot = next((s for s in spots if abs(s[0] - y) < 8 and abs(s[1] - x) < 8), None)
                     if not spot:
@@ -289,10 +313,10 @@ def picture_prices(data, single=False, card=False, yousif=False, seen=None):
                     spot[2].append(n)
             if yousif:                       # a Story shows an old picture, smaller than a post: its first column stands further to the right
                 spots = [s for s in spots if any(abs(s[0] - o[0]) < 10 and o[1] < 0.13 * w for o in spots)]
-            found = table_prices([(y, x, statistics.mode(ns)) for y, x, ns in spots], single, card)
+            found = table_prices([(y, x, most(ns)) for y, x, ns in spots], single, card)
             if found and seen:
                 pay, get = found["gold"]["pay"], found["gold"]["get"]
-                y = min(a[0] for a in spots for b in spots if abs(a[0] - b[0]) < 10 and statistics.mode(a[2]) == pay and statistics.mode(b[2]) == get)
+                y = min(a[0] for a in spots for b in spots if abs(a[0] - b[0]) < 10 and most(a[2]) == pay and most(b[2]) == get)
                 found["gold"]["at"] = card_time(whole, y * whole.width / WIDE, seen)
             if found:
                 return found

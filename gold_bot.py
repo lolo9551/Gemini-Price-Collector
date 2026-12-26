@@ -2767,22 +2767,27 @@ def _fetch_price_posts_only(cfg: TelegramSourceConfig) -> dict[str, Any]:
                     req = urllib.request.Request(post["photo_urls"][0], headers={"User-Agent": "Mozilla/5.0"})
                     with urllib.request.urlopen(req, timeout=5) as resp:
                         raw = resp.read(2_500_000)
-                    card = _is_gold2today_card(raw)
-                    read = _gold2today_card_21k(raw) if card else None
+                    card, made = _is_gold2today_card(raw), None
+                    if card:                         # the reader of the gold-test bot first: it reads the time on the card too
+                        import table_reader
+                        gold = table_reader.picture_prices(raw, card=True, seen=post["dt"]).get("gold") or {}
+                        read, made = gold.get("pay"), gold.get("at")
+                    read = (read or _gold2today_card_21k(raw)) if card else None
                 except Exception:                    # not loaded: tried again next time
                     break
                 with _picture_lock:
                     if read is not None:
-                        PICTURES[key] = {"v": read, "at": post["dt_iso"]}
+                        PICTURES[key] = {"v": read, "at": made.isoformat() if made else post["dt_iso"]}
                     elif card:
                         PICTURES[key] = {"n": PICTURES.get(key, {}).get("n", 0) + 1}
                     else:
                         PICTURES[key] = {"none": True}
             val = _picture(key).get("v")
         if val is not None:
+            at = _picture(key).get("at") if origin == "price_post_card" else post["dt_iso"]
             logger.info("[%s:%s] 21K = %.2f (post %s)", cfg.name, origin, val, post["post_id"])
             return {**quote, "karat_21": val, "tg_extract_origin": origin, "tg_price_side": "higher_of_pair",
-                    "price_updated_at": post["dt_iso"], "ok": True, "error": None}
+                    "price_updated_at": at, "ok": True, "error": None}
     logger.info("[%s] no price post (%d new pictures opened)", cfg.name, opened)
     return quote
 

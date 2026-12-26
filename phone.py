@@ -1,8 +1,9 @@
 """Prices from Facebook, through a phone. A phone takes pictures of the newest price post of two Facebook pages and puts them in
 Google Drive; this file reads them there. The bots themselves never open Facebook, because its robots.txt closes it to robots.
 
-  "Gold page"            the card of gold2today, the same source as Sahm Misr on Telegram: a picture about every 35 minutes
-  "Gold page" > "Yousif" the price post of Yousif: at a few fixed hours, by day only
+  "Gold page"            the card of gold2today, the same source as Sahm Misr on Telegram
+  "Gold page" > "Yousif" the price post of Yousif
+The phone looks at both pages every 30 minutes from 9 in the morning to 11 at night (Cairo time), and every two hours at night.
 
 The secret GDRIVE_KEY (Settings > Secrets and variables > Actions) holds the whole key file of a Google service account, and the
 folder "Gold page" is shared with the e-mail address of that account, as a viewer. Without the secret nothing here runs.
@@ -10,6 +11,7 @@ The same file is used by both bots. Each picture is opened only once: "known" re
 """
 import base64, hashlib, json, os, subprocess, tempfile, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 DRIVE_URL = "https://www.googleapis.com/drive/v3/files"
@@ -18,6 +20,7 @@ PAGES = {                              # the folder inside it, how many pictures
     "gold2today": (None, 6, timedelta(minutes=90), lambda read, data, taken: read(data, card=True, seen=taken)),
     "yousif": ("Yousif", 12, timedelta(hours=15), lambda read, data, taken: read(data, yousif=True)),
 }
+NIGHT = timedelta(minutes=165)         # the phone is not silent before this, from 11 at night to 10 in the morning
 MOST = 5                               # new pictures opened for one page in one run
 
 
@@ -84,6 +87,8 @@ def page(pass_, where, name, read, known, now):
     """{pay, get, k, at, seen}: the newest price of one page. at: the time on the card. Where no time can be read, a price counts from
     the first picture in a row that showed it. seen: when the newest readable picture was taken."""
     inside, back, silent, how = PAGES[name]
+    if not 10 <= now.astimezone(ZoneInfo("Africa/Cairo")).hour < 23:
+        silent = max(silent, NIGHT)
     pictures = find(pass_, f"'{folder(pass_, inside, where) if inside else where}' in parents and mimeType contains 'image/'", back)
     if not pictures:
         raise Trouble("the phone has sent no picture yet")
