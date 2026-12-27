@@ -53,7 +53,7 @@ DOAAH_URL = "https://www.doaah.com/gold-price-egypt/"
 INSTADAHAB_URL = "https://instadahab.com/eg/gold-price"
 # These often show another source's price: in a run where the two are exactly equal, the first is left out of the average. Otherwise it counts.
 # Gramz shows the prices of Dahab Masr. Amr Al Ghayati is the founder of MSA Gold.
-COPY_OF: dict[str, str] = {"doaah": "isagha", "instadahab": "goldbullioneg", "gramz": "dahabmasr", "alghayati_telegram": "msagold"}
+COPY_OF: dict[str, str] = {"doaah": "isagha", "saghaonline_app": "isagha", "instadahab": "goldbullioneg", "gramz": "dahabmasr", "alghayati_telegram": "msagold"}
 # The same pages as in the gold-test bot, read in the same way (page_reader.py). Kept or removed in both bots together (27 Dec 2026).
 SHARED_PAGES = {
     "masrawy": ("site", "https://www.masrawy.com/gold"),
@@ -183,7 +183,7 @@ PRICE_POSTS_ONLY = {
 }
 # Two pages on Facebook and two apps, read through a phone that puts pictures of them in Google Drive (phone.py). Needs the secret GDRIVE_KEY.
 # gold2today there and sahmmisr on Telegram are one source: the picture is used first, Telegram when it fails. So with Souq El Dahb: its app
-# first, its website when that fails (27 Dec 2026). Sagha Online counts as a source of its own, also when it shows iSagha's price.
+# first, its website when that fails (27 Dec 2026). Sagha Online is left out when it shows iSagha's price (COPY_OF).
 PHONE_PAGES = {
     "sahmmisr_telegram": ("gold2today", "https://t.me/sahmmisr"),
     "yousif_facebook": ("yousif", "https://www.facebook.com/Jewelery.Yousif"),
