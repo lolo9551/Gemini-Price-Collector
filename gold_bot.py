@@ -49,7 +49,8 @@ BULLION_TRADING_CENTER_URL = "https://ta3weem.com/ar/gold-data-sources/btc"
 DAHABMASR_URL = "https://dahabmasr.com/"
 GOLDADY_URL = "https://goldady.com/ar"
 # Two names of one owner are one source (confirmed on 27 Dec 2026): the first is shown, but counts only when the second, the primary, has no price.
-SECONDARY: dict[str, str] = {"alghayati_telegram": "msagold", "instadahab": "goldbullioneg"}
+# Insta Dahab and Gold Bullion stay two sources, as asked.
+SECONDARY: dict[str, str] = {"alghayati_telegram": "msagold"}
 DOAAH_URL = "https://www.doaah.com/gold-price-egypt/"
 # Insta Dahab: allowed by its owners on 26 Dec 2026 for research only. WHEN THEY ASK TO STOP, TAKE IT OUT AT ONCE (delete every "instadahab").
 INSTADAHAB_URL = "https://instadahab.com/eg/gold-price"
