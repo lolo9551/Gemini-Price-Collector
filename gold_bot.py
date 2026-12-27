@@ -51,9 +51,6 @@ GOLDADY_URL = "https://goldady.com/ar"
 DOAAH_URL = "https://www.doaah.com/gold-price-egypt/"
 # Insta Dahab: allowed by its owners on 26 Dec 2026 for research only. WHEN THEY ASK TO STOP, TAKE IT OUT AT ONCE (delete every "instadahab").
 INSTADAHAB_URL = "https://instadahab.com/eg/gold-price"
-# These often show another source's price: in a run where the two are exactly equal, the first is left out of the average. Otherwise it counts.
-# Gramz shows the prices of Dahab Masr. Amr Al Ghayati is the founder of MSA Gold.
-COPY_OF: dict[str, str] = {"doaah": "isagha", "saghaonline_app": "isagha", "instadahab": "goldbullioneg", "gramz": "dahabmasr", "alghayati_telegram": "msagold"}
 # The same pages as in the gold-test bot, read in the same way (page_reader.py). Kept or removed in both bots together (27 Dec 2026).
 SHARED_PAGES = {
     "masrawy": ("site", "https://www.masrawy.com/gold"),
@@ -183,7 +180,7 @@ PRICE_POSTS_ONLY = {
 }
 # Two pages on Facebook and two apps, read through a phone that puts pictures of them in Google Drive (phone.py). Needs the secret GDRIVE_KEY.
 # gold2today there and sahmmisr on Telegram are one source: the picture is used first, Telegram when it fails. So with Souq El Dahb: its app
-# first, its website when that fails (27 Dec 2026). Sagha Online is left out when it shows iSagha's price (COPY_OF).
+# first, its website when that fails (27 Dec 2026). Sagha Online counts as a source of its own.
 PHONE_PAGES = {
     "sahmmisr_telegram": ("gold2today", "https://t.me/sahmmisr"),
     "yousif_facebook": ("yousif", "https://www.facebook.com/Jewelery.Yousif"),
@@ -3599,7 +3596,8 @@ async def main(output_path: str | Path | None = None) -> None:
 
     raw_quotes = [*web_quotes, *normalized_tg_quotes]
     there = {q.get("source"): round(float(q["karat_21"])) for q in raw_quotes if q.get("ok") and isinstance(q.get("karat_21"), (int, float))}
-    copies = {name for name, original in COPY_OF.items() if name in there and there[name] == there.get(original)}
+    # MSA Gold's price may be the very post of its owner's group (_msagold_from_group): then the two count once
+    copies = {q["source"] for q in raw_quotes if q.get("tg_extract_origin") == "owner_telegram_group" and "alghayati_telegram" in there}
     # a kept price that is older than a post may be is shown, but not used
     aged = {q["source"] for q in raw_quotes if q.get("tg_extract_origin") == "last_good_price"
             and (now_utc - _parse_iso_utc(q["price_updated_at"])).total_seconds() > MAX_QUOTE_AGE_HOURS_BY_SOURCE[q["source"]] * 3600}
@@ -3666,7 +3664,7 @@ async def main(output_path: str | Path | None = None) -> None:
         if excluded_for_price and not enriched.get("error"):
             enriched["error"] = f"price_outlier:{price_dev_pct:+.2f}%"
         if is_copy and q_ok and not enriched.get("error"):
-            enriched["error"] = f"excluded_repeats_{COPY_OF[src_name]}"
+            enriched["error"] = "excluded_repeats_alghayati_telegram"
         quotes.append(enriched)
         freshness_table.append({
             "source": src_name,
