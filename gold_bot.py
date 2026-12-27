@@ -174,6 +174,9 @@ TELEGRAM_SOURCES: tuple[TelegramSourceConfig, ...] = (
 PICTURE_TABLES = ("omar_reda_telegram",)
 PUBLIC_GROUPS = {"elamana_telegram": "elamana", "alghayati_telegram": "alghayati"}    # their messages have public pages: short_posts.py
 GROUP_TOP: dict[str, int] = {}           # the number of the newest message of each group, saved in prices.json
+# El Manahri deletes its posts after a day, and then only old ones are left, the oldest of May 2026. So its last good price is kept until a
+# newer post comes. It starts with the one of 24 Dec 2026. Saved in prices.json.
+LAST_GOOD: dict[str, dict[str, Any]] = {"elmanahri_telegram": {"karat_21": 5620.0, "price_updated_at": "2026-12-24T18:51:26+00:00"}}
 PRICE_POSTS_ONLY = {
     "goldprices10_telegram": "https://t.me/s/goldprices10",
     "sahmmisr_telegram": "https://t.me/s/sahmmisr?q=%D8%B9%D9%8A%D8%A7%D8%B1%2021",
@@ -3396,6 +3399,21 @@ def _load_previous_prices(output_path: Path) -> dict[str, Any] | None:
         return None
 
 
+def _keep_last_good(quote: dict[str, Any]) -> dict[str, Any]:
+    """For the channels in LAST_GOOD: this post when it is newer than the last good price, else the last good price with its own time."""
+    source = quote.get("source")
+    kept = LAST_GOOD.get(str(source))
+    if not kept:
+        return quote
+    at, before = _parse_iso_utc(quote.get("price_updated_at")), _parse_iso_utc(kept["price_updated_at"])
+    if quote.get("ok") and quote.get("karat_21") and at and at > before:
+        LAST_GOOD[str(source)] = {"karat_21": quote["karat_21"], "price_updated_at": at.isoformat()}
+        return quote
+    logger.info("[%s] no newer post: its last good price stays, 21K = %.2f (post of %s)", source, kept["karat_21"], kept["price_updated_at"])
+    return {"source": source, "url": quote.get("url"), "tg_channel": quote.get("tg_channel"), **kept,
+            "tg_extract_origin": "last_good_price", "tg_price_side": "higher_of_pair", "ok": True, "error": None}
+
+
 def _get_fresh_cache_anchor(
     previous: dict[str, Any] | None,
 ) -> tuple[float | None, bool]:
@@ -3427,6 +3445,8 @@ async def main(output_path: str | Path | None = None) -> None:
     previous = _load_previous_prices(target_path)
     _load_pictures(previous)
     GROUP_TOP.update({k: v for k, v in ((previous or {}).get("group_top") or {}).items() if isinstance(v, int)})
+
+    LAST_GOOD.update({k: v for k, v in ((previous or {}).get("last_good") or {}).items() if k in LAST_GOOD and _parse_iso_utc(v.get("price_updated_at"))})
 
     try:                                             # before the others: reading pictures keeps this machine busy for some seconds
         await asyncio.wait_for(asyncio.to_thread(_read_phone, previous), timeout=60)
@@ -3563,6 +3583,8 @@ async def main(output_path: str | Path | None = None) -> None:
         else:
             normalized_tg_quotes.append(q_tg)
 
+    normalized_tg_quotes = [_keep_last_good(q) for q in normalized_tg_quotes]
+
     now_utc = datetime.now(timezone.utc)
     prev_by_source: dict[str, dict[str, Any]] = {}
     if isinstance(previous, dict) and isinstance(previous.get("debug_quotes"), list):
@@ -3573,12 +3595,15 @@ async def main(output_path: str | Path | None = None) -> None:
     raw_quotes = [*web_quotes, *normalized_tg_quotes]
     there = {q.get("source"): round(float(q["karat_21"])) for q in raw_quotes if q.get("ok") and isinstance(q.get("karat_21"), (int, float))}
     copies = {name for name, original in COPY_OF.items() if name in there and there[name] == there.get(original)}
+    # a kept price that is older than a post may be is shown, but not used
+    aged = {q["source"] for q in raw_quotes if q.get("tg_extract_origin") == "last_good_price"
+            and (now_utc - _parse_iso_utc(q["price_updated_at"])).total_seconds() > MAX_QUOTE_AGE_HOURS_BY_SOURCE[q["source"]] * 3600}
 
     # Price-only consensus median for outlier exclusion
     all_ok_vals = [
         float(q["karat_21"])
         for q in raw_quotes
-        if bool(q.get("ok")) and isinstance(q.get("karat_21"), (int, float)) and float(q["karat_21"]) > 0 and q.get("source") not in copies
+        if bool(q.get("ok")) and isinstance(q.get("karat_21"), (int, float)) and float(q["karat_21"]) > 0 and q.get("source") not in copies | aged
     ]
     if len(all_ok_vals) >= 3:
         price_consensus = statistics.median(all_ok_vals)
@@ -3608,7 +3633,7 @@ async def main(output_path: str | Path | None = None) -> None:
         q_ok = bool(q.get("ok")) and isinstance(q.get("karat_21"), (int, float))
         val_f = float(q["karat_21"]) if q_ok else None
 
-        excluded_for_age = False
+        excluded_for_age = src_name in aged
         excluded_for_price = False
         excluded_for_emergency = False
         price_dev_pct: float | None = None
@@ -3623,7 +3648,7 @@ async def main(output_path: str | Path | None = None) -> None:
                 emergency_outlier_sources.append(src_name)
 
         is_copy = src_name in copies
-        eff_weight = 1.0 if (q_ok and not excluded_for_price and not is_copy) else 0.0
+        eff_weight = 1.0 if (q_ok and not excluded_for_price and not excluded_for_age and not is_copy) else 0.0
         enriched = {
             **q,
             **fresh_meta,
@@ -3653,9 +3678,9 @@ async def main(output_path: str | Path | None = None) -> None:
             "freshness_weight": 1.0 if q_ok else 0.0,
             "timestamp_source": fresh_meta["timestamp_source"],
         })
-        if q_ok and not excluded_for_price and not is_copy and val_f is not None:
+        if q_ok and not excluded_for_price and not excluded_for_age and not is_copy and val_f is not None:
             valid_vals.append(val_f)
-        if q_ok and not excluded_for_emergency and not is_copy and val_f is not None:
+        if q_ok and not excluded_for_emergency and not excluded_for_age and not is_copy and val_f is not None:
             emergency_vals.append(val_f)
 
     used_emergency_band = False
@@ -3663,7 +3688,7 @@ async def main(output_path: str | Path | None = None) -> None:
         valid_vals = emergency_vals
         used_emergency_band = True
         for item in quotes:
-            if item.get("ok") and not item.get("excluded_due_to_emergency_price") and item.get("source") not in copies:
+            if item.get("ok") and not item.get("excluded_due_to_emergency_price") and item.get("source") not in copies | aged:
                 item["excluded_due_to_price"] = False
                 item["effective_weight"] = 1.0
 
@@ -3723,6 +3748,7 @@ async def main(output_path: str | Path | None = None) -> None:
         "picture_memory": _saved_pictures(),
         "phone_memory": dict(PHONE_MEMORY),
         "group_top": dict(GROUP_TOP),
+        "last_good": dict(LAST_GOOD),
     }
 
     target_path.write_text(
