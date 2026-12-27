@@ -48,6 +48,8 @@ DAHABZAMAN_URL = "https://dahabzaman.eg/en/gold-prices#price-history"
 BULLION_TRADING_CENTER_URL = "https://ta3weem.com/ar/gold-data-sources/btc"
 DAHABMASR_URL = "https://dahabmasr.com/"
 GOLDADY_URL = "https://goldady.com/ar"
+# Two names of one owner are one source (confirmed on 27 Dec 2026): the first is shown, but counts only when the second, the primary, has no price.
+SECONDARY: dict[str, str] = {"alghayati_telegram": "msagold", "instadahab": "goldbullioneg"}
 DOAAH_URL = "https://www.doaah.com/gold-price-egypt/"
 # Insta Dahab: allowed by its owners on 26 Dec 2026 for research only. WHEN THEY ASK TO STOP, TAKE IT OUT AT ONCE (delete every "instadahab").
 INSTADAHAB_URL = "https://instadahab.com/eg/gold-price"
@@ -3596,8 +3598,7 @@ async def main(output_path: str | Path | None = None) -> None:
 
     raw_quotes = [*web_quotes, *normalized_tg_quotes]
     there = {q.get("source"): round(float(q["karat_21"])) for q in raw_quotes if q.get("ok") and isinstance(q.get("karat_21"), (int, float))}
-    # MSA Gold's price may be the very post of its owner's group (_msagold_from_group): then the two count once
-    copies = {q["source"] for q in raw_quotes if q.get("tg_extract_origin") == "owner_telegram_group" and "alghayati_telegram" in there}
+    copies = {name for name, primary in SECONDARY.items() if name in there and primary in there}
     # a kept price that is older than a post may be is shown, but not used
     aged = {q["source"] for q in raw_quotes if q.get("tg_extract_origin") == "last_good_price"
             and (now_utc - _parse_iso_utc(q["price_updated_at"])).total_seconds() > MAX_QUOTE_AGE_HOURS_BY_SOURCE[q["source"]] * 3600}
@@ -3664,7 +3665,7 @@ async def main(output_path: str | Path | None = None) -> None:
         if excluded_for_price and not enriched.get("error"):
             enriched["error"] = f"price_outlier:{price_dev_pct:+.2f}%"
         if is_copy and q_ok and not enriched.get("error"):
-            enriched["error"] = "excluded_repeats_alghayati_telegram"
+            enriched["error"] = f"one_source_with_{SECONDARY[src_name]}"
         quotes.append(enriched)
         freshness_table.append({
             "source": src_name,
