@@ -181,11 +181,14 @@ PRICE_POSTS_ONLY = {
     "goldprices10_telegram": "https://t.me/s/goldprices10",
     "sahmmisr_telegram": "https://t.me/s/sahmmisr?q=%D8%B9%D9%8A%D8%A7%D8%B1%2021",
 }
-# Two pages on Facebook, read through a phone that puts pictures of them in Google Drive (phone.py). Needs the secret GDRIVE_KEY.
-# gold2today there and sahmmisr on Telegram are one source: the picture is used first, Telegram when it fails.
+# Two pages on Facebook and two apps, read through a phone that puts pictures of them in Google Drive (phone.py). Needs the secret GDRIVE_KEY.
+# gold2today there and sahmmisr on Telegram are one source: the picture is used first, Telegram when it fails. So with Souq El Dahb: its app
+# first, its website when that fails (27 Dec 2026). Sagha Online counts as a source of its own, also when it shows iSagha's price.
 PHONE_PAGES = {
     "sahmmisr_telegram": ("gold2today", "https://t.me/sahmmisr"),
     "yousif_facebook": ("yousif", "https://www.facebook.com/Jewelery.Yousif"),
+    "saghaonline_app": ("sagha gold", "https://play.google.com/store/apps/details?id=com.saghaonline.app"),
+    "souqeldahb": ("souq gold", "https://souqeldahb.com/"),
 }
 
 DEFAULT_OUTPUT_PATH = Path("prices.json")
@@ -234,6 +237,7 @@ MAX_QUOTE_AGE_HOURS_BY_SOURCE: dict[str, float] = {
     "goldprices10_telegram": 24.0,
     "sahmmisr_telegram": 24.0,
     "yousif_facebook": 24.0,
+    "saghaonline_app": 24.0,
 }
 FRESHNESS_HALF_LIFE_HOURS = 6.0
 MIN_FRESHNESS_WEIGHT = 0.25
@@ -2859,7 +2863,7 @@ def _read_phone(previous: Any) -> None:
     saved = previous.get("phone_memory") if isinstance(previous, dict) else None
     known = {k: dict(v) for k, v in saved.items() if isinstance(v, dict)} if isinstance(saved, dict) else {}
     now = datetime.now(timezone.utc)
-    found = phone.prices(table_reader.picture_prices, known, now)
+    found = phone.prices(table_reader.picture_prices, known, now, only=[page for page, _ in PHONE_PAGES.values()])
     PHONE_MEMORY.update(known)
     for name, (page, url) in PHONE_PAGES.items():
         price, problem = found[page]
@@ -3493,6 +3497,7 @@ async def main(output_path: str | Path | None = None) -> None:
             if last:
                 logger.info("[%s] not served now (%s): its last price stands in, read at %s", last["source"], q.get("error"), last["held_since"])
                 web_quotes[i] = last
+    web_quotes = [dict(PHONE_QUOTES[q["source"]]) if PHONE_QUOTES.get(q.get("source"), {}).get("ok") else q for q in web_quotes]     # the app before the website
 
     if isinstance(tg_res, list):
         tg_quotes = [
@@ -3505,7 +3510,7 @@ async def main(output_path: str | Path | None = None) -> None:
             {"source": cfg.name, "url": cfg.url, "tg_channel": cfg.entity, "karat_21": None, "ok": False, "error": err}
             for cfg in TELEGRAM_SOURCES
         ]
-    tg_quotes += [dict(q) for name, q in PHONE_QUOTES.items() if name not in {cfg.name for cfg in TELEGRAM_SOURCES}]
+    tg_quotes += [dict(q) for name, q in PHONE_QUOTES.items() if name not in {cfg.name for cfg in TELEGRAM_SOURCES} | set(SHARED_PAGES)]
 
     cache_val, cache_fresh = _get_fresh_cache_anchor(previous)
     raw_web_vals = [

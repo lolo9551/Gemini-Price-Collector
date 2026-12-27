@@ -1,9 +1,11 @@
-"""Prices from Facebook, through a phone. A phone takes pictures of the newest price post of two Facebook pages and puts them in
-Google Drive; this file reads them there. The bots themselves never open Facebook, because its robots.txt closes it to robots.
+"""Prices from Facebook and from two apps, through a phone. A phone takes pictures of the newest price post of two Facebook pages and of
+the price pages of two apps, and puts them in Google Drive; this file reads them there. The bots themselves never open Facebook, because
+its robots.txt closes it to robots.
 
   "Gold page"            the card of gold2today, the same source as Sahm Misr on Telegram
   "Gold page" > "Yousif" the price post of Yousif
-The phone looks at both pages every 30 minutes from 9 in the morning to 11 at night (Cairo time), and every two hours at night.
+  "Gold page" > "Sagha Online" and "Gold page" > "souqeldahb": two pictures a round of each app, "... gold.jpg" and "... silver.jpg"
+The phone looks at all of them every 30 minutes from 9 in the morning to 11 at night (Cairo time), and every two hours at night.
 
 The secret GDRIVE_KEY (Settings > Secrets and variables > Actions) holds the whole key file of a Google service account, and the
 folder "Gold page" is shared with the e-mail address of that account, as a viewer. Without the secret nothing here runs.
@@ -13,12 +15,18 @@ import base64, hashlib, json, os, subprocess, tempfile, time, urllib.error, urll
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import app_pictures
+
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 DRIVE_URL = "https://www.googleapis.com/drive/v3/files"
 FOLDER = "Gold page"
 PAGES = {                              # the folder inside it, how many pictures back, when the phone counts as silent, how to read a picture
     "gold2today": (None, 6, timedelta(minutes=90), lambda read, data, taken: read(data, card=True, seen=taken)),
     "yousif": ("Yousif", 12, timedelta(hours=15), lambda read, data, taken: read(data, yousif=True, seen=taken)),
+    "sagha gold": ("Sagha Online", 12, timedelta(minutes=90), lambda read, data, taken: app_pictures.prices(data, "sagha", "gold", taken)),
+    "sagha silver": ("Sagha Online", 12, timedelta(minutes=90), lambda read, data, taken: app_pictures.prices(data, "sagha", "silver", taken)),
+    "souq gold": ("souqeldahb", 6, timedelta(minutes=90), lambda read, data, taken: app_pictures.prices(data, "souq", "gold", taken)),
+    "souq silver": ("souqeldahb", 6, timedelta(minutes=90), lambda read, data, taken: app_pictures.prices(data, "souq", "silver", taken)),
 }
 NIGHT = timedelta(minutes=165)         # the phone is not silent before this, from 11 at night to 10 in the morning
 MOST = 5                               # new pictures opened for one page in one run
@@ -68,12 +76,17 @@ def token():
     return json.loads(ask(TOKEN_URL, form.encode()))["access_token"]
 
 
-def find(pass_, what, count=1):
-    """The newest files that fit: [(when it came, id)]."""
-    query = urllib.parse.urlencode({"q": what + " and trashed = false", "orderBy": "createdTime desc", "pageSize": count, "fields": "files(id,createdTime)",
+def metal_of(name):
+    """An app has a picture for each metal, a Facebook page only gold: "sagha silver" is silver."""
+    return "silver" if name.endswith(" silver") else "gold"
+
+
+def find(pass_, what, count=1, end=""):
+    """The newest files that fit: [(when it came, id)]. end: only files whose name ends like this."""
+    query = urllib.parse.urlencode({"q": what + " and trashed = false", "orderBy": "createdTime desc", "pageSize": count * 2 if end else count, "fields": "files(id,name,createdTime)",
                                     "supportsAllDrives": "true", "includeItemsFromAllDrives": "true"})
     files = json.loads(ask(f"{DRIVE_URL}?{query}", headers={"Authorization": "Bearer " + pass_}))["files"]
-    return [(datetime.fromisoformat(f["createdTime"].replace("Z", "+00:00")), f["id"]) for f in files]
+    return [(datetime.fromisoformat(f["createdTime"].replace("Z", "+00:00")), f["id"]) for f in files if f["name"].endswith(end)][:count]
 
 
 def folder(pass_, name, inside=None):
@@ -90,7 +103,7 @@ def page(pass_, where, name, read, known, now):
     inside, back, silent, how = PAGES[name]
     if not 10 <= now.astimezone(ZoneInfo("Africa/Cairo")).hour < 23:
         silent = max(silent, NIGHT)
-    pictures = find(pass_, f"'{folder(pass_, inside, where) if inside else where}' in parents and mimeType contains 'image/'", back)
+    pictures = find(pass_, f"'{folder(pass_, inside, where) if inside else where}' in parents and mimeType contains 'image/'", back, f" {metal_of(name)}.jpg" if " " in name else "")
     if not pictures:
         raise Trouble("the phone has sent no picture yet")
     if now - pictures[0][0] > silent:
@@ -103,7 +116,7 @@ def page(pass_, where, name, read, known, now):
                 break
             opened += 1
             data = ask(f"{DRIVE_URL}/{file}?alt=media&supportsAllDrives=true", headers={"Authorization": "Bearer " + pass_})
-            got = dict(how(read, data, taken).get("gold") or {})
+            got = dict(how(read, data, taken).get(metal_of(name)) or {})
             if got.get("at"):
                 got["at"] = got["at"].isoformat()
             if not got.get("at"):
@@ -139,16 +152,16 @@ def page(pass_, where, name, read, known, now):
     return price
 
 
-def prices(read, known, now=None):
-    """{page: (price or None, the problem in plain words)}. It never stops a bot."""
-    now, out = now or datetime.now(timezone.utc), {}
+def prices(read, known, now=None, only=None):
+    """{page: (price or None, the problem in plain words)}. It never stops a bot. only: the pages that this bot needs."""
+    now, out, wanted = now or datetime.now(timezone.utc), {}, only or list(PAGES)
     try:
         pass_ = token()
         where = folder(pass_, FOLDER)
     except Exception as e:
         why = str(e) if isinstance(e, Trouble) else f"the phone's pictures could not be read ({type(e).__name__})"
-        return {name: (None, why) for name in PAGES}
-    for name in PAGES:
+        return {name: (None, why) for name in wanted}
+    for name in wanted:
         try:
             out[name] = page(pass_, where, name, read, known, now), ""
         except Exception as e:
