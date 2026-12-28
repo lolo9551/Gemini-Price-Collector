@@ -48,9 +48,8 @@ DAHABZAMAN_URL = "https://dahabzaman.eg/en/gold-prices#price-history"
 BULLION_TRADING_CENTER_URL = "https://ta3weem.com/ar/gold-data-sources/btc"
 DAHABMASR_URL = "https://dahabmasr.com/"
 GOLDADY_URL = "https://goldady.com/ar"
-# Two names of one owner are one source (confirmed on 27 Dec 2026): the first is shown, but counts only when the second, the primary, has no price.
-# Insta Dahab and Gold Bullion stay two sources, as asked.
-SECONDARY: dict[str, str] = {"alghayati_telegram": "msagold"}
+# MSA Gold is one source with two channels (28 Dec 2026): its website first, and the Telegram group of its founder when the website gives no
+# price (_msagold_from_group). Insta Dahab and Gold Bullion have one owner too, but stay two sources, as asked.
 DOAAH_URL = "https://www.doaah.com/gold-price-egypt/"
 # Insta Dahab: allowed by its owners on 26 Dec 2026 for research only. WHEN THEY ASK TO STOP, TAKE IT OUT AT ONCE (delete every "instadahab").
 INSTADAHAB_URL = "https://instadahab.com/eg/gold-price"
@@ -82,12 +81,6 @@ class TelegramSourceConfig:
 
 
 TELEGRAM_SOURCES: tuple[TelegramSourceConfig, ...] = (
-    TelegramSourceConfig(                    # the group of the founder of MSA Gold, read by short_posts.py
-        name="alghayati_telegram",
-        entity="Amr_ALGhayati",
-        photo_shot_path=Path("/tmp/alghayati_tg.jpg"),
-        preview_shot_path=Path("/tmp/alghayati_preview.png"),
-    ),
     TelegramSourceConfig(                    # writes "610/630 دهب 76/77 فضه": read by short_posts.py, never from its pictures
         name="redalazurde_telegram",
         entity="redalazurde",
@@ -172,7 +165,7 @@ TELEGRAM_SOURCES: tuple[TelegramSourceConfig, ...] = (
 # Sahm Misr posts up to once a minute, so its page is asked only for posts with "عيار 21".
 # Shops whose price pictures are read first by table_reader.py, the reader of the gold-test bot. The older ways are the backup.
 PICTURE_TABLES = ("omar_reda_telegram",)
-PUBLIC_GROUPS = {"elamana_telegram": "elamana", "alghayati_telegram": "alghayati"}    # their messages have public pages: short_posts.py
+PUBLIC_GROUPS = {"elamana_telegram": "elamana"}    # its messages have public pages: short_posts.py
 GROUP_TOP: dict[str, int] = {}           # the number of the newest message of each group, saved in prices.json
 # El Manahri deletes its posts after a day, and then only old ones are left, the oldest of May 2026. So its last good price is kept until a
 # newer post comes. It starts with the one of 24 Dec 2026. Saved in prices.json.
@@ -230,7 +223,6 @@ MAX_QUOTE_AGE_HOURS_BY_SOURCE: dict[str, float] = {
     "gramz": 24.0,
     "kmk": 24.0,
     "souqeldahb": 24.0,
-    "alghayati_telegram": 24.0,
     "instadahab": 12.0,
     "elmanahri_telegram": 24.0,
     "redalazurde_telegram": 24.0,
@@ -2124,7 +2116,7 @@ def _msagold_from_group(expected_21k: float | None, previous: dict[str, Any] | N
     import short_posts
     last = expected_21k or ((previous or {}).get("prices") or {}).get("21")
     try:
-        price, _ = short_posts.group_price(lambda url: _fetch_html_with_meta(url, timeout=12, retries=0)[0], "alghayati", last, datetime.now(timezone.utc),
+        price, GROUP_TOP["alghayati"] = short_posts.group_price(lambda url: _fetch_html_with_meta(url, timeout=12, retries=0)[0], "alghayati", last, datetime.now(timezone.utc),
                                            GROUP_TOP.get("alghayati", 0), short_posts.BACKUP)
     except Exception as exc:
         logger.info("[msagold:group] %s", _fmt_exc(exc))
@@ -3007,7 +2999,7 @@ async def _fetch_telegram_sources_async(expected_21k: float | None = None) -> li
         found = pub_map.get(cfg.name)
         if isinstance(found, dict) and isinstance(found.get("_preview_diag"), dict):
             preview_diags[cfg.name] = found["_preview_diag"]
-        if cfg.name in PRICE_POSTS_ONLY or cfg.name == "alghayati_telegram" or cfg.name in PUBLIC_GROUPS and found and found.get("source"):     # never the general reader: it would take other posts too
+        if cfg.name in PRICE_POSTS_ONLY or cfg.name in PUBLIC_GROUPS and found and found.get("source"):     # never the general reader: it would take other posts too
             public_results[cfg.name] = found if found and found.get("source") else {
                 "source": cfg.name, "url": cfg.url, "tg_channel": cfg.entity, "karat_21": None, "ok": False,
                 "error": preview_diags.get(cfg.name, {}).get("reason") or "no_price_post",
@@ -3598,8 +3590,6 @@ async def main(output_path: str | Path | None = None) -> None:
                 prev_by_source[pq["source"]] = pq
 
     raw_quotes = [*web_quotes, *normalized_tg_quotes]
-    there = {q.get("source"): round(float(q["karat_21"])) for q in raw_quotes if q.get("ok") and isinstance(q.get("karat_21"), (int, float))}
-    copies = {name for name, primary in SECONDARY.items() if name in there and primary in there}
     # a kept price that is older than a post may be is shown, but not used
     aged = {q["source"] for q in raw_quotes if q.get("tg_extract_origin") == "last_good_price"
             and (now_utc - _parse_iso_utc(q["price_updated_at"])).total_seconds() > MAX_QUOTE_AGE_HOURS_BY_SOURCE[q["source"]] * 3600}
@@ -3608,7 +3598,7 @@ async def main(output_path: str | Path | None = None) -> None:
     all_ok_vals = [
         float(q["karat_21"])
         for q in raw_quotes
-        if bool(q.get("ok")) and isinstance(q.get("karat_21"), (int, float)) and float(q["karat_21"]) > 0 and q.get("source") not in copies | aged
+        if bool(q.get("ok")) and isinstance(q.get("karat_21"), (int, float)) and float(q["karat_21"]) > 0 and q.get("source") not in aged
     ]
     if len(all_ok_vals) >= 3:
         price_consensus = statistics.median(all_ok_vals)
@@ -3652,8 +3642,7 @@ async def main(output_path: str | Path | None = None) -> None:
                 excluded_for_emergency = True
                 emergency_outlier_sources.append(src_name)
 
-        is_copy = src_name in copies
-        eff_weight = 1.0 if (q_ok and not excluded_for_price and not excluded_for_age and not is_copy) else 0.0
+        eff_weight = 1.0 if (q_ok and not excluded_for_price and not excluded_for_age) else 0.0
         enriched = {
             **q,
             **fresh_meta,
@@ -3665,8 +3654,6 @@ async def main(output_path: str | Path | None = None) -> None:
         }
         if excluded_for_price and not enriched.get("error"):
             enriched["error"] = f"price_outlier:{price_dev_pct:+.2f}%"
-        if is_copy and q_ok and not enriched.get("error"):
-            enriched["error"] = f"one_source_with_{SECONDARY[src_name]}"
         quotes.append(enriched)
         freshness_table.append({
             "source": src_name,
@@ -3683,9 +3670,9 @@ async def main(output_path: str | Path | None = None) -> None:
             "freshness_weight": 1.0 if q_ok else 0.0,
             "timestamp_source": fresh_meta["timestamp_source"],
         })
-        if q_ok and not excluded_for_price and not excluded_for_age and not is_copy and val_f is not None:
+        if q_ok and not excluded_for_price and not excluded_for_age and val_f is not None:
             valid_vals.append(val_f)
-        if q_ok and not excluded_for_emergency and not excluded_for_age and not is_copy and val_f is not None:
+        if q_ok and not excluded_for_emergency and not excluded_for_age and val_f is not None:
             emergency_vals.append(val_f)
 
     used_emergency_band = False
@@ -3693,7 +3680,7 @@ async def main(output_path: str | Path | None = None) -> None:
         valid_vals = emergency_vals
         used_emergency_band = True
         for item in quotes:
-            if item.get("ok") and not item.get("excluded_due_to_emergency_price") and item.get("source") not in copies | aged:
+            if item.get("ok") and not item.get("excluded_due_to_emergency_price") and item.get("source") not in aged:
                 item["excluded_due_to_price"] = False
                 item["effective_weight"] = 1.0
 

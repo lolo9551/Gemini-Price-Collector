@@ -4,8 +4,8 @@ Posts that hold only the last digits of the price: "610/630" is 5,610 / 5,630 fo
 are those that bring the price nearest to a price that is already known (last).
 
   Reda Lazurde (t.me/redalazurde)     a public channel, gold and often silver: "610/630 دهب 76/77 فضه سام"
-  Amr Al Ghayati (t.me/Amr_ALGhayati) the public group of the owner of MSA Gold ("founder of Amr Alghayati jewelry & M.S.A"). A source of
-                                      its own, left out when it is equal to MSA Gold, and the backup of MSA Gold when msagold.com cannot be read.
+  Amr Al Ghayati (t.me/Amr_ALGhayati) the public group of the owner of MSA Gold ("founder of Amr Alghayati jewelry & M.S.A"). No source of
+                                      its own: the second channel of MSA Gold, read only when msagold.com gives no price (28 Dec 2026).
 Public groups: Amr Al Ghayati, and El Amana (t.me/elamanaAm), which writes a full price list. A group has no page with its newest posts, but
 each message has a public page of its own, and their numbers have almost no gaps. So newest() looks for the highest number, from a number that
 is known. At Amr Al Ghayati only messages written as the group itself are read; at El Amana only its admins can write.
