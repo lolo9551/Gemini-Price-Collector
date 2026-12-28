@@ -25,8 +25,8 @@ PAGES = {                              # the folder inside it, how many pictures
     "yousif": ("Yousif", 12, timedelta(hours=15), lambda read, data, taken: read(data, yousif=True, seen=taken)),
     "sagha gold": ("Sagha Online", 12, timedelta(minutes=90), lambda read, data, taken: app_pictures.prices(data, "sagha", "gold", taken)),
     "sagha silver": ("Sagha Online", 12, timedelta(minutes=90), lambda read, data, taken: app_pictures.prices(data, "sagha", "silver", taken)),
-    "souq gold": ("souqeldahb", 6, timedelta(minutes=90), lambda read, data, taken: app_pictures.prices(data, "souq", "gold", taken)),
-    "souq silver": ("souqeldahb", 6, timedelta(minutes=90), lambda read, data, taken: app_pictures.prices(data, "souq", "silver", taken)),
+    "souq gold": ("souqeldahb", 12, timedelta(minutes=90), lambda read, data, taken: app_pictures.prices(data, "souq", "gold", taken)),
+    "souq silver": ("souqeldahb", 12, timedelta(minutes=90), lambda read, data, taken: app_pictures.prices(data, "souq", "silver", taken)),
 }
 NIGHT = timedelta(minutes=165)         # the phone is not silent before this, from 11 at night to 10 in the morning
 MOST = 5                               # new pictures opened for one page in one run
@@ -96,17 +96,21 @@ def folder(pass_, name, inside=None):
     return found[0][1]
 
 
-def moved(got, taken, older):
+def moved(row):
     """The souqeldahb app can change a price and leave the time above it as it was (28 Dec 2026: other silver prices under last night's
-    time). Then the price counts from the first picture that showed it. older: what stood in the pictures before this one, newest first."""
-    last = next((p for p in older if p and p.get("at")), None)
-    shown = got["at"]
-    if not last or last.get("shown", last["at"]) != shown:
-        return                               # nothing to compare with, or the app has written a new time
-    if (last["pay"], last["get"]) != (got["pay"], got["get"]):
-        got.update(at=taken.isoformat(), shown=shown)
-    elif "shown" in last:
-        got.update(at=last["at"], shown=shown)
+    time). Then the price counts from the first picture that showed it. row: (when taken, what stood in it), oldest first. "shown" keeps
+    the time that the app itself wrote."""
+    last = None
+    for taken, got in row:
+        if not got or not got.get("at"):
+            continue
+        shown = got.get("shown", got["at"])
+        if last and last.get("shown", last["at"]) == shown:
+            if (last["pay"], last["get"]) != (got["pay"], got["get"]):
+                got.update(at=taken.isoformat(), shown=shown)
+            elif "shown" in last:
+                got.update(at=last["at"], shown=shown)
+        last = got
 
 
 def page(pass_, where, name, read, known, now):
@@ -138,9 +142,9 @@ def page(pass_, where, name, read, known, now):
                     got.setdefault("posted", None)       # opened once, and no time could be read
             if got.get("posted"):
                 got["posted"] = [t.isoformat() for t in got["posted"]]
-            if name.startswith("souq") and got.get("at"):
-                moved(got, taken, [memory.get(keys[f]) for t, f in pictures if t < taken])
             memory[keys[file]] = got
+        if name.startswith("souq"):
+            moved([(t, memory.get(keys[f])) for t, f in reversed(pictures)])
         got = memory[keys[file]]
         if not got:                          # no price table in it, or cut off
             continue
