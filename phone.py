@@ -96,6 +96,19 @@ def folder(pass_, name, inside=None):
     return found[0][1]
 
 
+def moved(got, taken, older):
+    """The souqeldahb app can change a price and leave the time above it as it was (28 Dec 2026: other silver prices under last night's
+    time). Then the price counts from the first picture that showed it. older: what stood in the pictures before this one, newest first."""
+    last = next((p for p in older if p and p.get("at")), None)
+    shown = got["at"]
+    if not last or last.get("shown", last["at"]) != shown:
+        return                               # nothing to compare with, or the app has written a new time
+    if (last["pay"], last["get"]) != (got["pay"], got["get"]):
+        got.update(at=taken.isoformat(), shown=shown)
+    elif "shown" in last:
+        got.update(at=last["at"], shown=shown)
+
+
 def page(pass_, where, name, read, known, now):
     """{pay, get, k, at, seen}: the newest price of one page. at: the time on the card, or worked out from the age that Facebook shows
     ("6h"): each picture in a row with this price narrows it down. Where no time can be read, a price counts from the first picture in a
@@ -125,13 +138,15 @@ def page(pass_, where, name, read, known, now):
                     got.setdefault("posted", None)       # opened once, and no time could be read
             if got.get("posted"):
                 got["posted"] = [t.isoformat() for t in got["posted"]]
+            if name.startswith("souq") and got.get("at"):
+                moved(got, taken, [memory.get(keys[f]) for t, f in pictures if t < taken])
             memory[keys[file]] = got
         got = memory[keys[file]]
         if not got:                          # no price table in it, or cut off
             continue
         span = [datetime.fromisoformat(t) for t in got.get("posted") or []]
         if price is None:
-            price = {**{k: v for k, v in got.items() if k != "posted"}, "seen": taken, "at": datetime.fromisoformat(got["at"]) if got.get("at") else None}
+            price = {**{k: v for k, v in got.items() if k not in ("posted", "shown")}, "seen": taken, "at": datetime.fromisoformat(got["at"]) if got.get("at") else None}
             if price["at"]:
                 break
             first, posted = taken, span
