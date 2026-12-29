@@ -204,9 +204,10 @@ def cut_in_two(blob, width, kind):
 def rows_of_numbers(mask, width, height, kind, cut=False):
     """Every line of the picture as [(left, number), ...] from left to right. cut: digits that touch each other are cut apart."""
     all_blobs, wide = blobs(mask, width, height), 1.25 if kind == "yousif white" else 1
+    top = 0.11 if kind.startswith("yousif") else 0.08     # since 29 Dec 2026 a post of Yousif can have digits of 0.09
     if cut:
         all_blobs += [half for b in all_blobs if 0.015 * width < b[3] - b[1] < 0.08 * width for half in cut_in_two(b, width, kind)]
-    tall = [b for b in all_blobs if 0.015 * width < b[3] - b[1] < 0.08 * width and b[2] - b[0] < (b[3] - b[1]) * wide]
+    tall = [b for b in all_blobs if 0.015 * width < b[3] - b[1] < top * width and b[2] - b[0] < (b[3] - b[1]) * wide]
     small = [b for b in all_blobs if b[3] - b[1] <= 0.02 * width and b[2] - b[0] <= 0.02 * width]
     lines = []
     for b in sorted(tall, key=lambda b: (b[1] + b[3]) / 2):
