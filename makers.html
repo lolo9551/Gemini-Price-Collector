@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<title>Makers' charges</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src https://api.github.com; img-src data:; base-uri 'none'; form-action 'none'">
+<!-- This page holds no numbers and no key. It reads data/makers.json from the private repository with the same read-only key as 433.html, which stays in this browser. -->
+<style>
+:root{--bg:#0f131a;--card:#171d28;--card-2:#1e2635;--text:#eef2f7;--muted:#9aa7bc;--gold:#f4c44e;--on:#0f131a;--ok:#2ecc71;--warn:#ffb454;--err:#ff6b6b;--border:#2a3447;color-scheme:dark}
+[data-theme=light]{--bg:#f4f5f7;--card:#fff;--card-2:#eef1f5;--text:#1b2330;--muted:#596477;--gold:#875600;--on:#fff;--ok:#14733a;--warn:#9a5200;--err:#b3261e;--border:#d8dde5;color-scheme:light}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Tahoma,Arial,sans-serif;font-variant-numeric:tabular-nums}
+.container{max-width:1180px;margin:0 auto;padding:24px 16px 48px}
+:focus-visible{outline:2px solid var(--gold);outline-offset:2px}a{color:var(--gold)}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:20px}
+h1{margin:0;font-size:1.45rem;line-height:1.3;color:var(--gold)}#when{margin:4px 0 0;color:var(--muted);font-size:.9rem}
+.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button,input{font:inherit;font-size:.9rem;color:inherit}
+button{background:var(--card-2);border:1px solid var(--border);padding:8px 13px;border-radius:10px;cursor:pointer;min-height:42px}button:hover{border-color:var(--gold)}button:disabled{opacity:.6}
+.btn-gold{background:var(--gold);color:var(--on);border-color:var(--gold);font-weight:700}
+.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:20px}
+.tile,section{background:var(--card);border:1px solid var(--border);border-radius:14px}.tile{padding:14px 16px}
+.tile span{display:block;color:var(--muted);font-size:.85rem}.tile b{display:block;font-size:1.7rem;line-height:1.25;margin-top:4px}.tile small{color:var(--muted);font-size:.82rem}
+section{padding:18px;margin-bottom:20px}h2{margin:0 0 12px;font-size:1.1rem}h2 small{font-size:.85rem;font-weight:400;color:var(--muted);margin-inline-start:8px}.muted{color:var(--muted);font-size:.86rem;margin:0}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:.9rem}th,td{padding:9px 11px;border-bottom:1px solid var(--border);text-align:start;white-space:nowrap;vertical-align:top}tbody tr:last-child td{border-bottom:0}th{color:var(--muted);font-weight:600;font-size:.84rem}
+td.wrap{white-space:normal;min-width:180px}tbody tr:hover td{background:var(--card-2)}td small{display:block;color:var(--muted);font-size:.8rem}
+.first{position:sticky;inset-inline-start:0;background:var(--card);font-weight:700}
+.ok{color:var(--ok);font-weight:600}.warn{color:var(--warn);font-weight:600}.err{color:var(--err);font-weight:600}.no{color:var(--err)}.off{color:var(--muted)}
+.runs{display:flex;gap:2px;direction:ltr}.runs i{width:5px;height:18px;border-radius:2px;background:var(--ok)}.runs i.x{background:var(--err)}
+#chips{margin-bottom:14px}#chips button{padding:6px 12px;min-height:38px}#chips button[aria-pressed=true]{border-color:var(--gold);color:var(--gold);font-weight:700}#chips i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-inline-start:7px;background:var(--warn)}#chips i.r{background:var(--err)}
+.note{margin:12px 0 0;padding:10px 12px;border-radius:10px;background:var(--card-2);font-size:.88rem}
+.more{margin-top:12px}
+#say{margin:0 0 16px;padding:12px 14px;border-radius:12px;border:1px solid var(--err);font-size:.9rem}
+#lock input{flex:1 1 240px;max-width:380px;min-height:42px;padding:9px 12px;border-radius:10px;border:1px solid var(--border);background:var(--bg);direction:ltr;text-align:left;font-size:16px}
+footer{display:flex;flex-wrap:wrap;gap:4px 22px;justify-content:center;align-items:center;font-size:.85rem}footer button{background:none;border:0;color:var(--muted);text-decoration:underline;font-size:.85rem}
+@media(max-width:700px){.tiles{grid-template-columns:1fr 1fr}section{padding:16px 13px}table{font-size:.85rem}th,td{padding:8px 9px}}
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <div><h1 data-t="title"></h1><p id="when" role="status"></p></div>
+    <div class="actions"><button id="re" class="btn-gold" data-t="refresh"></button><button id="lang"></button></div>
+  </header>
+  <p id="say" role="alert" hidden></p>
+  <section hidden id="ask"><form id="lock">
+    <h2><label for="key" data-t="keyTitle"></label></h2>
+    <p class="muted" data-t="keyNote" style="margin:-6px 0 12px"></p>
+    <div class="actions"><input id="key" type="password" autocomplete="off" spellcheck="false"><button id="go" class="btn-gold" data-t="open"></button></div>
+  </form></section>
+  <main id="all" hidden>
+    <div class="tiles" id="tiles"></div>
+    <section><h2 data-t="sources"></h2><div class="scroll" tabindex="0" role="region" data-l="sources"><table id="src"></table></div><p class="note" data-t="rule"></p></section>
+    <section><h2><span data-t="look"></span><small id="lookN"></small></h2><div class="scroll" tabindex="0" role="region" data-l="look"><table id="look"></table></div><div id="told"></div><button class="more" id="lookAll"></button></section>
+    <section><h2 data-t="maker"></h2><div class="actions" id="chips"></div><div class="scroll" tabindex="0" role="region" data-l="maker"><table id="one"></table></div><div id="notes"></div></section>
+    <section><h2 data-t="changes"></h2><div class="scroll" tabindex="0" role="region" data-l="changes"><table id="chg"></table></div><button class="more" id="chgAll"></button></section>
+    <footer><a href="433.html" data-t="home"></a><button id="theme"></button><button id="forget" data-t="forget"></button></footer>
+  </main>
+</div>
+<script>
+"use strict";{
+const URL_="https://api.github.com/repos/lolo9551/gold-test/contents/data/makers.json", $=i=>document.getElementById(i);
+const store={get:(k,d)=>{try{return JSON.parse(localStorage.getItem("bot433."+k))??d}catch{return d}},set:(k,v)=>{try{v==null?localStorage.removeItem("bot433."+k):localStorage.setItem("bot433."+k,JSON.stringify(v))}catch{}}};
+const EN={title:"Gold makers' charges",refresh:"Refresh",loading:"Loading…",keyTitle:"GitHub read-only key",keyNote:"The same key as in the app. It stays in this browser.",open:"Open",sources:"Sources",look:"Needs a look",maker:"Tables of the makers",changes:"Last changes",home:"Prices page",forget:"Forget the key",light:"Light theme",dark:"Dark theme",
+  run:"Last run",ago:m=>m<1?"now":m<60?m+" min ago":m<2880?Math.floor(m/60)+" h ago":Math.floor(m/1440)+" days ago",makers:"Makers",pieces:"Pieces",sure:"Sure",of:n=>"of "+n,two:"two sides agree",wait:"Waiting",waitNote:"for a second day",differ:"Sites differ",differNote:"old number kept",newN:n=>n?n+" new in 14 days":"no new weights",
+  source:"Source",last:"Last read",day:"Pages up to date",good:"Last readings",right:"Right",bad:"Last problem",none:"none",never:"not read yet",
+  rule:"A number is accepted at once when the maker and a site, or two independent sites, say the same. From one side only, it must be the same again on another day. Gold Bullion with Ayarak, and Sabayek Egypt with Dahabk, show the same data, so each pair counts as one.",
+  piece:"Piece",now:"In the table",waits:"New number",who:"Who says it",since:"Since",nothing:"Nothing. All sources agree.",isNew:"new weight",from:"can be accepted from",old:"old number",copyOf:(s,m,o)=>s+" gives "+m+" exactly the numbers of "+o+". It is not heard there.",stranger:n=>"A maker that is not in our list yet: "+n,
+  weight:"Weight",making:"Making",back:"Cashback",bare:"Opened",lose:"You lose",check:"Checked",unknown:"?",perGm:"EGP per gram",small:l=>"Bars under 1 gram are charged for the whole piece ("+l+"). The table shows it per gram.",smallAsk:" Not confirmed: that the cashback is for the piece too.",bareNo:"No source gives the cashback of an opened bar for this maker.",same:"This maker pays the whole cashback also without the packaging (its own website).",pol:v=>"Its own website says "+v+" EGP per gram for an opened bar.",
+  s_maker:"maker and a site",s_self:"the maker itself",s_only:"maker, sites differ",s_two:"two sites",s_one:"one site only",s_differ:"sites differ",s_waiting:"new number waits",s_gone:"no source",
+  when:"When",what:"Change",f_m:"making",f_c:"cashback",f_o:"cashback opened",f_new:"new weight",f_gone:"out of the table",refused:"GitHub refused the key. Check that it can read gold-test.",net:"The tables could not be read. Check the connection.",late:"The bot has not run for more than 2 hours.",noChange:"No change yet.",all:n=>"Show all "+n,less:"Show fewer",oz:"1 ounce",hoz:"½ ounce",tola:"10 tola",kilo:"1 kilo",coin:"coin",coins:"coins",gm:" gm"};
+const AR={title:"مصنعيات شركات الذهب",refresh:"تحديث",loading:"جاري التحميل…",keyTitle:"مفتاح GitHub للقراءة فقط",keyNote:"نفس المفتاح المستخدم في التطبيق. يبقى في هذا المتصفح فقط.",open:"افتح",sources:"المصادر",look:"يحتاج نظرة",maker:"جداول الشركات",changes:"آخر التغييرات",home:"صفحة الأسعار",forget:"انسَ المفتاح",light:"مظهر فاتح",dark:"مظهر داكن",
+  run:"آخر قراءة",ago:m=>m<1?"الآن":m<60?"منذ "+m+" د":m<2880?"منذ "+Math.floor(m/60)+" س":"منذ "+Math.floor(m/1440)+" يوم",makers:"الشركات",pieces:"القطع",sure:"مؤكد",of:n=>"من "+n,two:"اتفق طرفان",wait:"في الانتظار",waitNote:"ليوم ثانٍ",differ:"المواقع مختلفة",differNote:"بقي الرقم القديم",newN:n=>n?n+" جديدة خلال 14 يومًا":"لا أوزان جديدة",
+  source:"المصدر",last:"آخر قراءة",day:"صفحات محدثة",good:"آخر القراءات",right:"صحيح",bad:"آخر مشكلة",none:"لا يوجد",never:"لم يُقرأ بعد",
+  rule:"يُقبل الرقم فورًا إذا اتفقت الشركة مع موقع، أو اتفق موقعان مستقلان. إذا جاء من طرف واحد فقط يجب أن يتكرر في يوم آخر. جولد بيليون مع عيارك، وسبايك مصر مع دهبك، يعرضان نفس البيانات، لذلك كل زوج يُحسب مصدرًا واحدًا.",
+  piece:"القطعة",now:"في الجدول",waits:"الرقم الجديد",who:"من يقوله",since:"منذ",nothing:"لا شيء. كل المصادر متفقة.",isNew:"وزن جديد",from:"يمكن قبوله من",old:"الرقم القديم",copyOf:(s,m,o)=>s+" يعطي "+m+" نفس أرقام "+o+" تمامًا، لذلك لا يُؤخذ به هنا.",stranger:n=>"شركة ليست في قائمتنا بعد: "+n,
+  weight:"الوزن",making:"المصنعية",back:"كاش باك",bare:"بدون غلاف",lose:"تخسر",check:"التأكيد",unknown:"؟",perGm:"جنيه للجرام",small:l=>"الأقل من جرام مصنعيته للقطعة كلها ("+l+"). الجدول يعرضها للجرام.",smallAsk:" غير مؤكد أن الكاش باك للقطعة أيضًا.",bareNo:"لا يوجد مصدر يذكر الكاش باك بدون الغلاف لهذه الشركة.",same:"هذه الشركة تدفع الكاش باك كاملًا حتى بدون الغلاف (من موقعها).",pol:v=>"موقع الشركة يقول "+v+" جنيه للجرام بدون الغلاف.",
+  s_maker:"الشركة وموقع",s_self:"الشركة نفسها",s_only:"الشركة، والمواقع مختلفة",s_two:"موقعان",s_one:"موقع واحد",s_differ:"المواقع مختلفة",s_waiting:"رقم جديد ينتظر",s_gone:"لا مصدر",
+  when:"الوقت",what:"التغيير",f_m:"المصنعية",f_c:"كاش باك",f_o:"كاش باك بدون غلاف",f_new:"وزن جديد",f_gone:"خرج من الجدول",refused:"رفض GitHub المفتاح. تأكد أنه يقرأ gold-test.",net:"تعذرت قراءة الجداول. تحقق من الاتصال.",late:"لم يعمل البوت منذ أكثر من ساعتين.",noChange:"لا تغيير بعد.",all:n=>"اعرض الكل "+n,less:"اعرض أقل",oz:"أونصة",hoz:"نصف أونصة",tola:"10 تولة",kilo:"كيلو",coin:"جنيه",coins:"جنيه",gm:" جم"};
+const SRC_AR={own:"الشركة نفسها",list:"دهب زمان",bullion:"جولد بيليون",ayarak:"عيارك",sabayek:"سبايك مصر",dahabk:"دهبك"}, FORM={oval:["oval","بيضاوي"],round:["round","دائري"],pendant:["pendant","دلاية"],"oval pendant":["oval pendant","دلاية بيضاوية"],bar:["bar 21K","سبيكة عيار 21"],islamic:["Islamic coin","جنيه إسلامي"],baraka:["Baraka coin","جنيه البركة"]};
+const SOURCES=["own","list","bullion","ayarak","sabayek","dahabk"], DAY=864e5;
+let lang=store.get("lang",(navigator.language||"").startsWith("ar")?"ar":"en"), theme=store.get("theme","dark"), one=store.get("maker","btc"), open={}, data=null, busy=false, refused=false;
+const T=()=>lang==="ar"?AR:EN, ar=()=>lang==="ar", add=(p,tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;p.append(e);return e};
+const num=v=>v==null?"–":v.toLocaleString("en-US",{maximumFractionDigits:2}), pair=v=>v?"\u2066"+num(v[0])+" / "+num(v[1])+"\u2069":"–", src=s=>ar()?SRC_AR[s]:data.names.sources[s], maker=m=>data.names.makers[m]?data.names.makers[m][ar()?1:0]:m;
+const clock=t=>{const d=new Date(t),z={timeZone:"Africa/Cairo"},day=x=>x.toLocaleDateString("en-CA",z),l=ar()?"ar-EG-u-nu-latn":"en-GB";return (day(d)===day(new Date)?"":d.toLocaleDateString(l,{...z,day:"numeric",month:"short"})+" ")+d.toLocaleTimeString(ar()?l:"en-US",{...z,hour:"numeric",minute:"2-digit"})};
+const split=k=>{const [k0,g,...s]=k.split(" ");return {k:k0,g:+g,s:s.join(" ")}}, order=(a,b)=>{const x=split(a),y=split(b),n=["24K","995","21K"];return n.indexOf(x.k)-n.indexOf(y.k)||x.g-y.g||x.s.localeCompare(y.s)};
+const name=k=>{const {k:q,g,s}=split(k),coin=q==="21K"&&s!=="bar",c={1:"⅛",2:"¼",4:"½",8:"1",20:"2½",40:"5",80:"10"}[g],o=coin?c&&c+" "+T()[g>8?"coins":"coin"]:{31.1:T().oz,15.55:T().hoz,116.65:T().tola,1000:T().kilo}[g];return [g.toLocaleString("en-US")+T().gm,[o,s&&FORM[s]?FORM[s][ar()?1:0]:s,q==="995"?"995":""].filter(Boolean).join(", ")]};
+const gram=(k,v)=>{const g=split(k).g;return v==null?null:g<1?v/g:v};
+const state=r=>r.s==="maker only"?r.not.length?["s_only","warn"]:["s_self","ok"]:["s_"+r.s,{maker:"ok",two:"ok",one:"warn",waiting:"warn",differ:"err",gone:"off"}[r.s]];
+const isNew=r=>r.new&&Date.now()-Date.parse(r.new)<14*DAY, ready=w=>Date.parse(w.at)+18*36e5;
+function when(){const m=data&&Math.max(0,Math.floor((Date.now()-Date.parse(data.time))/6e4)); $("when").textContent=data?T().run+" "+clock(data.time)+" · "+T().ago(m):""; if(data&&m>120&&$("say").hidden) tell(T().late)}
+function tell(s){$("say").textContent=s||"";$("say").hidden=!s}
+function head(t,...names){t.replaceChildren();const r=add(add(t,"thead"),"tr");names.forEach((n,i)=>{const h=add(r,"th",n,i?"":"first");h.scope="col"});return add(t,"tbody")}
+const LEAST=8;
+function short(id){const rows=[...$(id).querySelectorAll("tbody tr")],b=$(id+"All");rows.forEach((r,i)=>r.hidden=!open[id]&&i>=LEAST);b.hidden=rows.length<=LEAST+2;if(b.hidden)rows.forEach(r=>r.hidden=false);b.textContent=open[id]?T().less:T().all(rows.length);b.onclick=()=>{open[id]=!open[id];short(id)}}
+function draw(){
+  document.documentElement.lang=lang;document.documentElement.dir=ar()?"rtl":"ltr";theme==="light"?document.documentElement.dataset.theme="light":delete document.documentElement.dataset.theme;
+  document.title=T().title; for(const e of document.querySelectorAll("[data-t]")) e.textContent=T()[e.dataset.t]; for(const e of document.querySelectorAll("[data-l]")) e.setAttribute("aria-label",T()[e.dataset.l]);
+  $("lang").textContent=ar()?"EN":"ع";$("lang").setAttribute("aria-label",ar()?"English":"العربية");$("theme").textContent=T()[theme==="light"?"dark":"light"]; $("re").textContent=T()[busy?"loading":"refresh"];
+  $("ask").hidden=!!store.get("key","")&&!refused; $("all").hidden=!data; when(); if(!data) return;
+  const F=data.final, P=data.pending, ids=Object.keys(data.names.makers).filter(m=>Object.keys(F[m]||{}).length||Object.keys(P[m]||{}).length), rows=ids.flatMap(m=>Object.values(F[m]||{}));
+  const sure=rows.filter(r=>state(r)[1]==="ok").length, waiting=ids.flatMap(m=>Object.entries(P[m]||{}).map(([k,w])=>[m,k,w])).sort((a,b)=>!F[a[0]]?.[a[1]]-!F[b[0]]?.[b[1]]||ids.indexOf(a[0])-ids.indexOf(b[0])||order(a[1],b[1])), differ=rows.filter(r=>r.s==="differ").length;
+  $("tiles").replaceChildren(); const tile=(a,b,c,cls)=>{const e=add($("tiles"),"div",null,"tile");add(e,"span",a);add(e,"b",b,cls);add(e,"small",c)};
+  tile(T().pieces,rows.length,T().newN(rows.filter(isNew).length)); tile(T().sure,Math.round(100*sure/(rows.length||1))+"%",sure+" "+T().of(rows.length),"ok"); tile(T().wait,waiting.length,T().waitNote,waiting.length?"warn":""); tile(T().differ,differ,T().differNote,differ?"err":"");
+  // how each source does
+  const b=head($("src"),T().source,T().last,T().day,T().good,T().right,T().bad);
+  for(const s of SOURCES){const x=data.sources[s]||{last:""}, r=add(b,"tr"), total=(x.right||0)+(x.wrong||0), share=total?x.right/total:null;
+    add(r,"td",src(s),"first"); add(r,"td",x.good?clock(x.good):T().never,x.good?"":"off"); add(r,"td",(x.fresh??0)+" / "+(data.plan[s]??"–")).dir="ltr";
+    const g=add(add(r,"td"),"div",null,"runs"), last=x.last.slice(-24); g.title=x.last.split("1").length-1+" / "+x.last.length; g.setAttribute("role","img"); g.setAttribute("aria-label",g.title); for(const c of last) add(g,"i",null,c==="1"?"":"x");
+    const c=add(r,"td",share==null?"–":Math.floor(100*share)+"%",share==null?"off":share>=.95?"ok":share>=.8?"warn":"err"); if(total) add(c,"small",x.right+" "+T().of(total)); add(r,"td",x.why||T().none,"wrap "+(x.why?"err":"off"))}
+  // what waits and where the sites differ
+  const l=head($("look"),T().piece,T().now,T().waits,T().who,T().since); let count=0;
+  $("told").replaceChildren(); const told=x=>{add($("told"),"p",x,"note");count++};
+  for(const c of data.copies) told(T().copyOf(src(c.source),maker(c.maker),maker(c.of))); for(const n of data.strangers) told(T().stranger(n));
+  for(const m of ids) for(const k of Object.keys(F[m]||{}).sort(order)) if(F[m][k].s==="differ"){const x=F[m][k],r=add(l,"tr"),c=add(r,"td",maker(m),"first"),[a,o]=name(k);add(c,"small",a+(o?" · "+o:""));add(r,"td",pair([x.m,x.c]));
+    add(r,"td",x.not.map(s=>src(s)+" "+(data.read[s]?.[m]?.rows[k]||[]).map(pair).join(", ")).join(" · "),"wrap err");add(r,"td",x.by.map(src).join(", ")||"–","wrap");add(r,"td",x.since?clock(x.since):"–","off");count++}
+  for(const [m,k,w] of waiting){const x=F[m]?.[k],r=add(l,"tr"),c=add(r,"td",maker(m),"first"),[a,o]=name(k);add(c,"small",a+(o?" · "+o:""));add(r,"td",x?pair([x.m,x.c]):T().isNew,x?"":"off");add(r,"td",w.v?pair(w.v):T().differ,w.v?"warn":"err");add(r,"td",(w.by||[]).map(src).join(", ")||"–","wrap");const d=add(r,"td",clock(w.at),"off");if(w.v)add(d,"small",T().from+" "+clock(ready(w)));count++}
+  $("lookN").textContent=count||""; $("look").hidden=!l.children.length; if(!count) add($("told"),"p",T().nothing,"muted"); short("look");
+  // one maker
+  if(!ids.includes(one)) one=ids[0]; $("chips").replaceChildren(); for(const m of ids){const e=add($("chips"),"button",maker(m));e.setAttribute("aria-pressed",m===one);const bad=Object.values(F[m]||{}).some(r=>r.s==="differ");if(bad||Object.keys(P[m]||{}).length)add(e,"i",null,bad?"r":"");e.onclick=()=>{store.set("maker",one=m);draw()}}
+  const have=SOURCES.filter(s=>data.read[s]?.[one]), f=F[one]||{}, copied=data.copies.filter(c=>c.maker===one).map(c=>c.source), t=head($("one"),T().weight,T().making,T().back,T().bare,T().lose,T().check,...have.map(src));
+  const keys=[...new Set([...Object.keys(f),...have.flatMap(s=>Object.keys(data.read[s][one].rows))])].sort(order), ones=data.names.piece.includes(one);
+  for(const k of keys){const x=f[k],r=add(t,"tr"),[a,o]=name(k),c=add(r,"td",a+(x&&isNew(x)?" 🆕":""),"first"),star=split(k).g<1&&!ones?" *":"";if(o)add(c,"small",o);
+    if(x){const m=gram(k,x.m),y=gram(k,x.c);add(r,"td",num(m));add(r,"td",num(y)+star);add(r,"td",x.o==null?T().unknown:num(gram(k,x.o)),x.o==null?"off":"");add(r,"td",y==null?"–":num(+(m-y).toFixed(2)));const [w,q]=state(x),z=add(r,"td",T()[w],q),v=P[one]?.[k];if(x.s==="waiting"&&v?.v)add(z,"small",pair(v.v))}
+    else{for(let i=0;i<4;i++)add(r,"td","–","off");const z=add(r,"td",T().s_waiting,"warn"),v=P[one]?.[k];if(v?.v)add(z,"small",pair(v.v))}
+    for(const s of have){const v=(data.read[s][one].rows[k]||[]).map(pair).join(", ");add(r,"td",v,!v?"":copied.includes(s)?"off":x&&x.not.includes(s)?"no":x&&x.s!=="gone"&&!x.by.includes(s)?"off":"")}}
+  $("notes").replaceChildren(); const note=s=>add($("notes"),"p",s,"note"), tiny=Object.keys(f).filter(k=>split(k).g<1).sort(order); note(T().perGm+". "+have.map(s=>src(s)+" "+clock(data.read[s][one].at)).join(" · "));
+  if(tiny.length) note(T().small(tiny.map(k=>split(k).g+T().gm+": "+num(f[k].m)).join(", "))+(ones?"":" *"+T().smallAsk)); const pol=data.policy[one]; if(pol) note(pol.bare==="same"?T().same:T().pol(pol.bare)); else if(!Object.values(f).some(r=>r.o!=null)) note(T().bareNo); if(data.names.notes[one]&&!ar()) note(data.names.notes[one]);
+  // changes
+  const h=head($("chg"),T().when,T().piece,T().what,T().who); for(const c of data.changes.slice(0,60)){const r=add(h,"tr");add(r,"td",clock(c.at),"first off");if(c.what){add(r,"td",c.maker);const z=add(r,"td",c.what,"wrap");z.colSpan=2;continue}
+    const d=add(r,"td",maker(c.maker)),[a,o]=name(c.piece);add(d,"small",a+(o?" · "+o:""));const z=add(r,"td",T()["f_"+c.field]+" ");add(z,"bdi",c.field==="new"?pair(c.new):c.field==="gone"?pair(c.old):num(c.old)+" → "+num(c.new)).dir="ltr";add(r,"td",(c.by||[]).map(src).join(", "),"wrap muted")}
+  if(!data.changes.length) add(add(h,"tr"),"td",T().noChange).colSpan=4; short("chg");
+}
+async function load(){
+  const key=store.get("key",""); if(!key||busy) return; busy=true;$("re").disabled=true;$("re").textContent=T().loading; const stop=new AbortController(),t=setTimeout(()=>stop.abort(),15000);
+  try{const r=await fetch(URL_,{signal:stop.signal,cache:"no-store",headers:{Authorization:"Bearer "+key,Accept:"application/vnd.github.raw+json"}});
+    if([401,403,404].includes(r.status)) throw new Error("key"); if(!r.ok) throw new Error("net"); data=await r.json(); refused=false; tell("")
+  }catch(e){tell(T()[e.message==="key"?"refused":"net"]);if(e.message==="key") refused=true}
+  clearTimeout(t);busy=false;$("re").disabled=false;draw();
+}
+$("lock").onsubmit=e=>{e.preventDefault();const k=$("key").value.trim();if(!k){$("key").focus();return}store.set("key",k);$("key").value="";load()};
+$("re").onclick=load; $("lang").onclick=()=>{store.set("lang",lang=ar()?"en":"ar");draw()}; $("theme").onclick=()=>{store.set("theme",theme=theme==="light"?"dark":"light");draw()}; $("forget").onclick=()=>{store.set("key",null);data=null;tell("");draw()};
+setInterval(()=>{if(!document.hidden&&data){when();if(Date.now()-Date.parse(data.time)>45*6e4)load()}},3e5); document.addEventListener("visibilitychange",()=>{if(!document.hidden)load()});
+draw();load();
+}
+</script>
+</body>
+</html>
